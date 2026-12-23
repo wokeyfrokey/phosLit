@@ -1,0 +1,376 @@
+To update phosLit on your S24 Ultra straight from every GitHub commit head, you need two halves working together: a GitHub Actions pipeline that automatically compiles and publishes an APK on every push, and a lightweight in-app updater inside phosLit that checks whether your installed commit hash is behind GitHub's latest commit.
+Before writing a single line of code, it helps to understand three hidden walls that break most DIY Android updaters—because our entire design exists to sidestep them cleanly:
+ * GitHub doesn't serve raw APKs from commits. A commit only stores source code (.kt and .xml files). Even if GitHub Actions compiles an APK as a Workflow Artifact, GitHub locks artifacts behind an API login and wraps them in a .zip file. The fix: On every push to main, GitHub Actions updates a single rolling GitHub Pre-Release tagged latest, attaching the raw .apk and a tiny version.json file. Release assets on a public repo are direct, unauthenticated HTTPS downloads.
+ * Android blocks updates signed with a different key. Android refuses to install an APK over an existing app unless both were signed with the exact same cryptographic keystore. If GitHub generates a fresh debug key on every run, every commit update will fail with "App not installed as package conflicts with an existing package." The fix: Generate one personal keystore, store it in GitHub Secrets, and sign every commit-head APK with it.
+ * Android blocks raw file paths and version downgrades. Modern Android forbids handing a file:// path to the installer (you must wrap it in a FileProvider content:// URI) and refuses to install an APK whose versionCode is lower than the currently installed one. The fix: Stamp GitHub's auto-incrementing run_number as the versionCode and stamp the Git commit hash (GIT_SHA) directly into the app's BuildConfig.
+[git push main]
+       │
+       ▼
+[GitHub Actions Runner]
+  ├── Injects GIT_SHA & CI_VERSION_CODE into Gradle
+  ├── Signs APK with your consistent Keystore (from GitHub Secrets)
+  └── Overwrites rolling "latest" Pre-Release:
+        ├── phosLit-latest.apk
+        └── version.json  ({"shortSha": "a1b2c3d", "versionCode": 42, ...})
+                                      │
+                                      ▼ (HTTPS GET on app launch / tap)
+[phosLit on S24 Ultra]
+  ├── Compares remote shortSha vs. BuildConfig.GIT_SHA
+  ├── Downloads APK into app cacheDir (zero storage permissions needed)
+  └── Hands content:// URI via FileProvider to Android Package Installer
+
+1. Stamp the Commit SHA & Signing Key (app/build.gradle.kts)
+Right now, app/build.gradle.kts hardcodes versionCode = 1 and only enables viewBinding. We need to enable buildConfig so Kotlin code can read the exact commit hash it was built from (BuildConfig.GIT_SHA), dynamically bump versionCode during CI builds, and wire up consistent release signing.
+Update your app/build.gradle.kts:
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+val gitSha = System.getenv("GIT_SHA")?.take(7) ?: "local"
+val ciVersionCode = System.getenv("CI_VERSION_CODE")?.toIntOrNull() ?: 1
+
+android {
+    namespace = "com.phoslit.app"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.phoslit.app"
+        minSdk = 31
+        targetSdk = 35
+        versionCode = ciVersionCode
+        versionName = "1.0-$gitSha"
+
+        // Exposes BuildConfig.GIT_SHA to your Kotlin code
+        buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
+    }
+
+    buildFeatures {
+        viewBinding = true
+        buildConfig = true
+    }
+
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            // Uses your consistent keystore when building in CI
+            signingConfig = if (!System.getenv("KEYSTORE_PATH").isNullOrBlank()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+Why this works: When you build locally in Android Studio, gitSha defaults to "local" and versionCode is 1. When GitHub Actions builds a commit, CI_VERSION_CODE increases automatically (2, 3, 4...), guaranteeing Android always accepts the new APK as a valid upgrade.
+2. Auto-Build Every Commit Head (.github/workflows/build-head.yml)
+Create .github/workflows/build-head.yml in the root of your repository. Every time you push to main, GitHub spins up a Linux runner, compiles phosLit, writes a version.json manifest, and updates the latest release.
+name: Build phosLit Commit Head APK
+
+on:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode signing keystore
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > "${{ runner.temp }}/phoslit.jks"
+
+      - name: Build signed release APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/phoslit.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GIT_SHA: ${{ github.sha }}
+          CI_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease
+
+      - name: Prepare APK and version.json
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          COMMIT_MSG=$(git log -1 --pretty=%s | tr '"' "'")
+          cp app/build/outputs/apk/release/app-release.apk phosLit-latest.apk
+
+          cat <<EOF > version.json
+          {
+            "sha": "${GITHUB_SHA}",
+            "shortSha": "${SHORT_SHA}",
+            "versionCode": ${{ github.run_number }},
+            "commitMessage": "${COMMIT_MSG}",
+            "apkUrl": "https://github.com/${{ github.repository }}/releases/download/latest/phosLit-latest.apk"
+          }
+          EOF
+
+      - name: Update rolling "latest" pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "phosLit Latest (${{ github.sha }})"
+          body: "Automated commit-head build for \`${{ github.sha }}\`."
+          prerelease: true
+          make_latest: true
+          files: |
+            phosLit-latest.apk
+            version.json
+
+One-Time Keystore Setup (2 Minutes)
+Run this once on your computer to create your permanent signing key and convert it to a Base64 string:
+keytool -genkeypair -v -keystore phoslit.jks -keyalg RSA -keysize 2048 -validity 10000 -alias phoslit
+base64 -w 0 phoslit.jks > keystore_base64.txt
+
+(On macOS, omit -w 0: use base64 -i phoslit.jks -o keystore_base64.txt.)
+Then go to your GitHub repo → Settings → Secrets and variables → Actions → New repository secret and add these four secrets:
+ * KEYSTORE_BASE64 — the entire contents of keystore_base64.txt
+ * KEYSTORE_PASSWORD — the password you chose
+ * KEY_ALIAS — phoslit
+ * KEY_PASSWORD — the key password you chose
+(Important: Do not commit phoslit.jks or keystore_base64.txt to Git!)
+3. Permissions & FileProvider (AndroidManifest.xml)
+Because phosLit currently only requests CAMERA, we need to add network access and the permission that lets Android's package installer open an APK from our app, plus register a FileProvider so we can share the downloaded APK safely from cacheDir.
+app/src/main/res/xml/file_paths.xml (New File)
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="updates" path="updates/" />
+</paths>
+
+app/src/main/AndroidManifest.xml (Additions)
+Add the two permissions above <application> and the <provider> block inside <application>:
+<uses-permission android:name="android.permission.INTERNET" />
+<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+<application ...>
+    <!-- Existing MainActivity stays here -->
+
+    <provider
+        android:name="androidx.core.content.FileProvider"
+        android:authorities="${applicationId}.fileprovider"
+        android:exported="false"
+        android:grantUriPermissions="true">
+        <meta-data
+            android:name="android.support.FILE_PROVIDER_PATHS"
+            android:resource="@xml/file_paths" />
+    </provider>
+</application>
+
+4. In-App Updater (updater/GitHubUpdater.kt)
+This class uses only Android's built-in HttpURLConnection, org.json.JSONObject, and Kotlin Coroutines (which phosLit already includes)—so it adds zero extra Gradle dependencies and keeps the app barebones.
+Create app/src/main/java/com/phoslit/app/updater/GitHubUpdater.kt:
+package com.phoslit.app.updater
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import com.phoslit.app.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class CommitUpdateInfo(
+    val shortSha: String,
+    val versionCode: Int,
+    val commitMessage: String,
+    val apkUrl: String
+)
+
+class GitHubUpdater(
+    private val context: Context,
+    private val githubOwner: String,
+    private val githubRepo: String
+) {
+    private val manifestUrl: String
+        get() = "https://github.com/$githubOwner/$githubRepo/releases/download/latest/version.json"
+
+    /**
+     * Returns CommitUpdateInfo if GitHub's latest commit head differs from the installed build,
+     * or null if already up to date.
+     */
+    suspend fun checkForUpdate(): CommitUpdateInfo? = withContext(Dispatchers.IO) {
+        val conn = (URL(manifestUrl).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = true
+            connectTimeout = 8_000
+            readTimeout = 8_000
+            // Avoid stale CDN caching of version.json
+            setRequestProperty("Cache-Control", "no-cache")
+        }
+
+        try {
+            if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(body)
+
+            val remoteSha = json.getString("shortSha")
+            val remoteVersionCode = json.getInt("versionCode")
+            val message = json.optString("commitMessage", "New commit build")
+            val apkUrl = json.getString("apkUrl")
+
+            // Update if commit hash changed and versionCode won't be rejected as a downgrade
+            val isNewer = remoteSha != BuildConfig.GIT_SHA && remoteVersionCode >= BuildConfig.VERSION_CODE
+            if (isNewer) CommitUpdateInfo(remoteSha, remoteVersionCode, message, apkUrl) else null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * Streams the APK into cacheDir/updates/phosLit-latest.apk with 0..100 progress updates.
+     */
+    suspend fun downloadApk(
+        apkUrl: String,
+        onProgress: (percent: Int) -> Unit
+    ): File = withContext(Dispatchers.IO) {
+        val updateDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val apkFile = File(updateDir, "phosLit-latest.apk")
+
+        val conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = true
+            connectTimeout = 10_000
+            readTimeout = 30_000
+        }
+
+        try {
+            if (conn.responseCode != HttpURLConnection.HTTP_OK) {
+                error("APK download failed: HTTP ${conn.responseCode}")
+            }
+            val totalBytes = conn.contentLengthLong
+            conn.inputStream.use { input ->
+                apkFile.outputStream().use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    var downloaded = 0L
+                    var read: Int
+                    while (input.read(buffer).also { read = it } != -1) {
+                        output.write(buffer, 0, read)
+                        downloaded += read
+                        if (totalBytes > 0) {
+                            onProgress(((downloaded * 100) / totalBytes).toInt())
+                        }
+                    }
+                }
+            }
+            apkFile
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * Launches Android's system package installer for the downloaded APK.
+     * On first use, redirects the user to Settings to allow unknown installs for phosLit.
+     */
+    fun triggerInstall(apkFile: File) {
+        if (!context.packageManager.canRequestPackageInstalls()) {
+            val settingsIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(settingsIntent)
+            return
+        }
+
+        val apkUri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apkFile
+        )
+
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(installIntent)
+    }
+}
+
+5. Wire It Into MainActivity.kt
+Hook the updater into MainActivity.kt using lifecycleScope (if you don't have androidx.lifecycle:lifecycle-runtime-ktx in app/build.gradle.kts, add implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7") so coroutines cancel safely if you close the app).
+private val updater by lazy {
+    GitHubUpdater(
+        context = this,
+        githubOwner = "YOUR_GITHUB_USERNAME",
+        githubRepo = "phosLit"
+    )
+}
+
+// Call inside onCreate() or when tapping a subtle "Update" badge in your topBar:
+private fun checkForCommitUpdate() {
+    lifecycleScope.launch {
+        val update = runCatching { updater.checkForUpdate() }.getOrNull() ?: return@launch
+
+        AlertDialog.Builder(this@MainActivity)
+            .setTitle("New Commit Available (${update.shortSha})")
+            .setMessage("Commit: ${update.commitMessage}\n\nCurrent build: ${BuildConfig.GIT_SHA}")
+            .setPositiveButton("Download & Install") { _, _ ->
+                downloadAndInstall(update)
+            }
+            .setNegativeButton("Later", null)
+            .show()
+    }
+}
+
+private fun downloadAndInstall(update: CommitUpdateInfo) {
+    lifecycleScope.launch {
+        Toast.makeText(this@MainActivity, "Downloading ${update.shortSha}...", Toast.LENGTH_SHORT).show()
+        runCatching {
+            updater.downloadApk(update.apkUrl) { percent ->
+                // Optional: update a subtle progress label on the UI thread
+                runOnUiThread { binding.tvActiveLut.text = "UPD $percent%" }
+            }
+        }.onSuccess { apkFile ->
+            updater.triggerInstall(apkFile)
+        }.onFailure { err ->
+            Toast.makeText(this@MainActivity, "Update failed: ${err.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+}
+
+Two Practical Notes Before Your First Push
+ * First install must come from GitHub (or use the same keystore): Because Android Studio normally signs local installs with your laptop's debug key, uninstall your old debug build from the S24 Ultra once, install the first phosLit-latest.apk from your GitHub Releases page, and every commit update after that will install smoothly in place without wiping your saved .cube LUTs or presets.
+ * If your repo is private: GitHub's /releases/download/latest/... URLs return 404 without authentication. If you plan to keep phosLit private, you'll either need to query the GitHub Releases REST API with a fine-grained Personal Access Token (read-only on Contents), or use an open-source app like Obtainium on your S24 Ultra to track and install your private repo's releases automatically.
