@@ -1,0 +1,400 @@
+(Your message cut off at "but with d"—I designed this as a dark, tactile modified pro-camera UI with a slide-up LUT/preset drawer. If you meant dials, DaVinci-style scopes, or something else, let me know and I'll layer it right in.)
+S24 Ultra Layout Blueprint (One-Handed Thumb Zone)
+The Galaxy S24 Ultra's 6.8" AMOLED screen is tall, so the top stays completely hands-off for telemetry while every interactive control sits in the lower 35% of the screen. Pure #000000 framing around the viewfinder hides the punch-hole camera and saves OLED power.
+┌─────────────────────────────────────┐
+│ [RAW 12-BIT]       ISO 200  1/125s  │  ← Minimal Top Telemetry Pill (read-only)
+├─────────────────────────────────────┤
+│                                     │
+│                                     │
+│         LIVE 4:3 VIEWFINDER         │  ← Full-bleed GlesViewfinder / VulkanViewfinder
+│        (Zero-dimming when           │     (stays 100% visible while editing LUTs!)
+│         editing presets)            │
+│                                     │
+│          [0.6x] (1x) [3x] [5x]      │  ← Floating Lens Switcher Pills
+├─────────────────────────────────────┤
+│  ┌────┐  ┌────┐  ┌────┐  ┌────┐     │
+│  │ 🎞 │  │ ☀ │  │ 🌙 │  │ ＋ │     │  ← Selectable Preset Strip (custom icons)
+│  │35mm│  │PRTA│  │NOIR│  │NEW │     │     Tap = Select | Tap Active = Edit Preset
+│  └────┘  └────┘  └────┘  └────┘     │
+│                                     │
+│   [🖼]        (( ⚪ ))       [🎛]   │  ← Shutter Deck (Last Shot | RAW Shutter | Quick Import)
+└─────────────────────────────────────┘
+
+When you tap an ACTIVE preset, the bottom deck smoothly swaps to the
+Preset & LUT Editor Sheet (translucent dark glass, viewfinder stays live):
+┌─────────────────────────────────────┐
+│ [🎞]  Portra 400         [Save] [✕] │  ← Tap icon to customize icon + accent color
+│ LUT: Portra400_33.cube   [Import]   │  ← Launches .cube file picker
+│ ─────────────────────────────────── │
+│ LUT   ━━━━━━━━●━━━ 85%              │
+│ GRAIN ━━━●━━━━━━━━ 18%              │
+│ HALO  ━━━━●━━━━━━━ 25%              │
+│ VIGN  ━━●━━━━━━━━━ 15%              │
+└─────────────────────────────────────┘
+
+1. Add Customizable Icons to FilmTemplate (TemplateStore.kt)
+Extend FilmTemplate with an iconKey (mapping to crisp Material/vector camera icons) and an accentHex so each preset has its own visual identity in the carousel:
+package com.phoslit.app.templates
+
+import java.util.UUID
+
+enum class PresetIcon(val key: String, val label: String, val glyph: String) {
+    FILM("film", "35mm", "🎞"),
+    SUN("sun", "Daylight", "☀"),
+    MOON("moon", "Night", "🌙"),
+    FLAME("flame", "Warm", "🔥"),
+    PRISM("prism", "Cinema", "◈"),
+    BW("bw", "Mono", "◐"),
+    STAR("star", "Custom", "✦")
+}
+
+data class FilmTemplate(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val iconKey: String = PresetIcon.FILM.key,
+    val accentHex: String = "#FF9F1C", // Amber default
+    val lutFileName: String? = null,
+    val intensity: Float = 1.0f,
+    val grain: Float = 0.08f,
+    val halation: Float = 0.15f,
+    val vignette: Float = 0.18f
+)
+
+(In TemplateStore.loadTemplates() and saveTemplates(), just read/write iconKey and accentHex alongside the existing JSON fields.)
+2. Modern Camera Layout (res/layout/activity_main.xml)
+Uses a clean ConstraintLayout with a FrameLayout (previewContainer) for your ViewfinderRenderer, a floating lens bar, a RecyclerView preset strip, a circular camera shutter, and an inline Preset & LUT Editor panel that never dims the live viewfinder.
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.constraintlayout.widget.ConstraintLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000">
+
+    <!-- Top Telemetry Bar -->
+    <LinearLayout
+        android:id="@+id/topBar"
+        android:layout_width="0dp"
+        android:layout_height="48dp"
+        android:gravity="center_vertical"
+        android:paddingHorizontal="16dp"
+        android:orientation="horizontal"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <TextView
+            android:id="@+id/tvFormatBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="RAW 12-BIT"
+            android:textColor="#FF9F1C"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:letterSpacing="0.08" />
+
+        <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/tvActiveLut"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="NO LUT"
+            android:textColor="#CCFFFFFF"
+            android:textSize="11sp"
+            android:fontFamily="monospace" />
+    </LinearLayout>
+
+    <!-- Live Viewfinder Container (4:3 / Tall Camera Frame) -->
+    <FrameLayout
+        android:id="@+id/previewContainer"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        app:layout_constraintTop_toBottomOf="@id/topBar"
+        app:layout_constraintBottom_toTopOf="@id/bottomDeck"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent" />
+
+    <!-- Floating Lens Switcher Pills (UW / 1x / 3x / 5x) -->
+    <LinearLayout
+        android:id="@+id/lensContainer"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="4dp"
+        android:layout_marginBottom="12dp"
+        android:background="@drawable/bg_pill_translucent"
+        app:layout_constraintBottom_toBottomOf="@id/previewContainer"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent" />
+
+    <!-- Bottom Thumb-Zone Deck -->
+    <FrameLayout
+        android:id="@+id/bottomDeck"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:background="#0D0D0D"
+        android:paddingTop="12dp"
+        android:paddingBottom="24dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <!-- MODE A: Default Camera Controls (Presets + Shutter) -->
+        <LinearLayout
+            android:id="@+id/cameraControlsGroup"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <!-- Selectable Preset Strip (Tap = Select, Tap Active = Edit) -->
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/rvPresets"
+                android:layout_width="match_parent"
+                android:layout_height="76dp"
+                android:clipToPadding="false"
+                android:paddingHorizontal="16dp"
+                android:orientation="horizontal" />
+
+            <!-- Shutter Row -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="88dp"
+                android:gravity="center"
+                android:paddingHorizontal="28dp"
+                android:orientation="horizontal"
+                android:layout_marginTop="8dp">
+
+                <!-- Quick Import LUT -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnQuickImport"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
+                    android:insetLeft="0dp"
+                    android:insetRight="0dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="+LUT"
+                    android:textSize="10sp"
+                    android:textColor="#FFFFFF"
+                    app:backgroundTint="#1F1F1F"
+                    app:cornerRadius="26dp" />
+
+                <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+
+                <!-- Tactile Ring Shutter Button -->
+                <FrameLayout
+                    android:id="@+id/btnShutter"
+                    android:layout_width="76dp"
+                    android:layout_height="76dp"
+                    android:background="@drawable/bg_shutter_ring"
+                    android:clickable="true"
+                    android:focusable="true">
+                    <View
+                        android:layout_width="60dp"
+                        android:layout_height="60dp"
+                        android:layout_gravity="center"
+                        android:background="@drawable/bg_shutter_core" />
+                </FrameLayout>
+
+                <View android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
+
+                <!-- Edit Active Preset Shortcut -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnEditActive"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
+                    android:insetLeft="0dp"
+                    android:insetRight="0dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="EDIT"
+                    android:textSize="10sp"
+                    android:textColor="#FFFFFF"
+                    app:backgroundTint="#1F1F1F"
+                    app:cornerRadius="26dp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- MODE B: Inline Preset & LUT Editor (Slides in over Bottom Deck) -->
+        <LinearLayout
+            android:id="@+id/presetEditorGroup"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingHorizontal="18dp"
+            android:visibility="gone">
+
+            <!-- Header: Icon Picker + Preset Name + Done -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btnPickIcon"
+                    android:layout_width="42dp"
+                    android:layout_height="42dp"
+                    android:gravity="center"
+                    android:text="🎞"
+                    android:textSize="20sp"
+                    android:background="@drawable/bg_preset_chip_selected" />
+
+                <EditText
+                    android:id="@+id/etPresetName"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginHorizontal="10dp"
+                    android:background="@null"
+                    android:textColor="#FFFFFF"
+                    android:textSize="15sp"
+                    android:textStyle="bold"
+                    android:hint="Preset Name"
+                    android:textColorHint="#66FFFFFF"
+                    android:singleLine="true" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnCloseEditor"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:text="DONE"
+                    android:textColor="#FF9F1C"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <!-- Linked LUT Row + Import Button -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:layout_marginTop="10dp">
+
+                <TextView
+                    android:id="@+id/tvEditorLutName"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="LUT: Identity (None)"
+                    android:textColor="#B3FFFFFF"
+                    android:textSize="12sp"
+                    android:fontFamily="monospace"
+                    android:ellipsize="end"
+                    android:maxLines="1" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnEditorImportLut"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:text="IMPORT .CUBE"
+                    android:textSize="11sp"
+                    app:backgroundTint="#262626"
+                    android:textColor="#FFFFFF" />
+            </LinearLayout>
+
+            <!-- Live Film Emulation Sliders -->
+            <com.google.android.material.slider.Slider
+                android:id="@+id/sliderIntensity"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:valueFrom="0"
+                android:valueTo="100"
+                app:thumbColor="#FFFFFF"
+                app:trackColorActive="#FF9F1C"
+                app:trackColorInactive="#33FFFFFF" />
+
+            <com.google.android.material.slider.Slider
+                android:id="@+id/sliderGrain"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:valueFrom="0"
+                android:valueTo="100"
+                app:thumbColor="#FFFFFF"
+                app:trackColorActive="#FF9F1C"
+                app:trackColorInactive="#33FFFFFF" />
+
+            <com.google.android.material.slider.Slider
+                android:id="@+id/sliderHalation"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:valueFrom="0"
+                android:valueTo="100"
+                app:thumbColor="#FFFFFF"
+                app:trackColorActive="#FF9F1C"
+                app:trackColorInactive="#33FFFFFF" />
+
+            <com.google.android.material.slider.Slider
+                android:id="@+id/sliderVignette"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:valueFrom="0"
+                android:valueTo="100"
+                app:thumbColor="#FFFFFF"
+                app:trackColorActive="#FF9F1C"
+                app:trackColorInactive="#33FFFFFF" />
+        </LinearLayout>
+    </FrameLayout>
+</androidx.constraintlayout.widget.ConstraintLayout>
+
+3. Tap-to-Select, Tap-Again-to-Edit Preset Interaction
+This interaction pattern is what makes modified pro-camera apps feel effortless:
+ * Tap an inactive preset \rightarrow Immediately activates its .cube LUT + film parameters with a subtle haptic click.
+ * Tap the already-active preset \rightarrow Slides open presetEditorGroup right in the bottom deck so you can import a new .cube, tweak sliders, rename it, or tap its icon to cycle/pick a custom icon—all while watching the live viewfinder.
+// Inside MainActivity.kt
+private var activePresetId: String? = null
+
+private fun onPresetClicked(preset: FilmTemplate) {
+    binding.root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    if (preset.id == activePresetId) {
+        // Second tap on active preset -> open inline LUT & icon editor
+        openPresetEditor(preset)
+    } else {
+        activePresetId = preset.id
+        applyTemplate(preset)
+        presetAdapter.setActiveId(preset.id)
+    }
+}
+
+private fun openPresetEditor(preset: FilmTemplate) {
+    binding.etPresetName.setText(preset.name)
+    binding.btnPickIcon.text = PresetIcon.entries.firstOrNull { it.key == preset.iconKey }?.glyph ?: "🎞"
+    binding.tvEditorLutName.text = "LUT: ${preset.lutFileName ?: "None (Identity)"}"
+    binding.sliderIntensity.value = (preset.intensity * 100f).coerceIn(0f, 100f)
+    binding.sliderGrain.value = (preset.grain * 250f).coerceIn(0f, 100f)
+    binding.sliderHalation.value = (preset.halation * 100f).coerceIn(0f, 100f)
+    binding.sliderVignette.value = (preset.vignette * 100f).coerceIn(0f, 100f)
+
+    binding.cameraControlsGroup.visibility = View.GONE
+    binding.presetEditorGroup.visibility = View.VISIBLE
+}
+
+private fun closePresetEditorAndSave() {
+    val currentId = activePresetId ?: return
+    val updatedList = templateStore.loadTemplates().map { tpl ->
+        if (tpl.id == currentId) {
+            tpl.copy(
+                name = binding.etPresetName.text.toString().ifBlank { tpl.name },
+                lutFileName = activeLutFileName,
+                intensity = binding.sliderIntensity.value / 100f,
+                grain = (binding.sliderGrain.value / 100f) * 0.4f,
+                halation = binding.sliderHalation.value / 100f,
+                vignette = binding.sliderVignette.value / 100f
+            )
+        } else tpl
+    }
+    templateStore.saveTemplates(updatedList)
+    presetAdapter.submitList(updatedList)
+
+    binding.presetEditorGroup.visibility = View.GONE
+    binding.cameraControlsGroup.visibility = View.VISIBLE
+}
+
+Next Step
+What were you going to finish with at "...but with d" (for example, dials for ISO/shutter, DaVinci-style waveform/histogram, or darkroom styling)? I can add that piece plus the PresetAdapter and drawable XMLs (bg_shutter_ring.xml, bg_pill_translucent.xml) next.
