@@ -1,0 +1,555 @@
+package com.phoslit.app.gl
+
+import android.graphics.SurfaceTexture
+import android.opengl.GLES11Ext
+import android.opengl.GLES30
+import android.opengl.GLSurfaceView
+import android.opengl.Matrix
+import android.os.SystemClock
+import android.util.Log
+import com.phoslit.app.core.CubeLut
+import com.phoslit.app.core.LookParams
+import com.phoslit.app.lut.CubeLutParser
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.max
+
+class LutRenderer(
+    private val onRequestRender: () -> Unit,
+    private val onSurfaceTextureCreated: (SurfaceTexture) -> Unit
+) : GLSurfaceView.Renderer {
+
+    private val frameAvailable = AtomicBoolean(false)
+    private val lutDirty = AtomicBoolean(true)
+    private val activeLook = AtomicReference(LookParams())
+    private val activeLut = AtomicReference<CubeLut>(CubeLutParser.createIdentity(17))
+
+    private var surfaceTexture: SurfaceTexture? = null
+    private val stMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
+
+    private var viewWidth = 1
+    private var viewHeight = 1
+    private var fboWidth = 1
+    private var fboHeight = 1
+
+    private var vaoId = 0
+    private var vboId = 0
+    private var cameraTexId = 0
+    private var lutTexId = 0
+    private var currentLutSize = 17f
+
+    private var fboA = 0
+    private var texA = 0
+    private var fboB = 0
+    private var texB = 0
+
+    // Shader programs
+    private var thresholdProgram = 0
+    private var blurProgram = 0
+    private var compositeProgram = 0
+
+    // Cached uniform locations: Pass 1 (threshold)
+    private var thresholdTexMatrixLoc = -1
+    private var thresholdCameraTexLoc = -1
+
+    // Cached uniform locations: Pass 2 & 3 (blur)
+    private var blurInputTexLoc = -1
+    private var blurTexelStepLoc = -1
+
+    // Cached uniform locations: Pass 4 (composite)
+    private var compositeTexMatrixLoc = -1
+    private var compositeCameraTexLoc = -1
+    private var compositeHalationTexLoc = -1
+    private var compositeLutTexLoc = -1
+    private var compositeLutSizeLoc = -1
+    private var compositeIntensityLoc = -1
+    private var compositeGrainLoc = -1
+    private var compositeHalationLoc = -1
+    private var compositeVignetteLoc = -1
+    private var compositeTimeLoc = -1
+
+    private var startTimeMs = SystemClock.uptimeMillis()
+
+    fun setLook(params: LookParams) {
+        activeLook.set(params)
+    }
+
+    fun setLut(lut: CubeLut) {
+        activeLut.set(lut)
+        lutDirty.set(true)
+    }
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        startTimeMs = SystemClock.uptimeMillis()
+        GLES30.glClearColor(0f, 0f, 0f, 1f)
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDisable(GLES30.GL_CULL_FACE)
+
+        setupQuadVao()
+        setupPrograms()
+        setupCameraTexture()
+        setupLutTexture()
+
+        lutDirty.set(true)
+
+        surfaceTexture?.release()
+        val st = SurfaceTexture(cameraTexId)
+        st.setOnFrameAvailableListener {
+            frameAvailable.set(true)
+            onRequestRender()
+        }
+        surfaceTexture = st
+        onSurfaceTextureCreated(st)
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        viewWidth = max(1, width)
+        viewHeight = max(1, height)
+        fboWidth = max(1, viewWidth / 4)
+        fboHeight = max(1, viewHeight / 4)
+        recreateQuarterResFbos(fboWidth, fboHeight)
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        if (frameAvailable.getAndSet(false)) {
+            surfaceTexture?.let { st ->
+                runCatching {
+                    st.updateTexImage()
+                    st.getTransformMatrix(stMatrix)
+                }
+            }
+        }
+
+        if (lutDirty.getAndSet(false)) {
+            uploadLutTexture(activeLut.get())
+        }
+
+        val look = activeLook.get()
+        val runHalationPasses = look.halation > 0.001f && fboA != 0 && fboB != 0
+
+        GLES30.glBindVertexArray(vaoId)
+
+        if (runHalationPasses) {
+            // Pass 1: 1/4-res highlight threshold -> fboA
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboA)
+            GLES30.glViewport(0, 0, fboWidth, fboHeight)
+            GLES30.glUseProgram(thresholdProgram)
+            GLES30.glUniformMatrix4fv(thresholdTexMatrixLoc, 1, false, stMatrix, 0)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexId)
+            GLES30.glUniform1i(thresholdCameraTexLoc, 0)
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+
+            // Pass 2: Horizontal 9-tap separable Gaussian blur (5 linear taps) texA -> fboB
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboB)
+            GLES30.glUseProgram(blurProgram)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texA)
+            GLES30.glUniform1i(blurInputTexLoc, 0)
+            GLES30.glUniform2f(blurTexelStepLoc, 1.0f / fboWidth.toFloat(), 0.0f)
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+
+            // Pass 3: Vertical 9-tap separable Gaussian blur (5 linear taps) texB -> fboA
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboA)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texB)
+            GLES30.glUniform1i(blurInputTexLoc, 0)
+            GLES30.glUniform2f(blurTexelStepLoc, 0.0f, 1.0f / fboHeight.toFloat())
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        }
+
+        // Pass 4: Full-res composite (halation -> 3D LUT -> grain -> radial vignette)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glViewport(0, 0, viewWidth, viewHeight)
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+
+        GLES30.glUseProgram(compositeProgram)
+        GLES30.glUniformMatrix4fv(compositeTexMatrixLoc, 1, false, stMatrix, 0)
+
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexId)
+        GLES30.glUniform1i(compositeCameraTexLoc, 0)
+
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texA)
+        GLES30.glUniform1i(compositeHalationTexLoc, 1)
+
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTexId)
+        GLES30.glUniform1i(compositeLutTexLoc, 2)
+
+        val elapsedSec = ((SystemClock.uptimeMillis() - startTimeMs) % 60_000L) / 1000.0f
+        GLES30.glUniform1f(compositeLutSizeLoc, currentLutSize)
+        GLES30.glUniform1f(compositeIntensityLoc, look.intensity.coerceIn(0f, 1f))
+        GLES30.glUniform1f(compositeGrainLoc, look.grain.coerceIn(0f, 1f))
+        GLES30.glUniform1f(compositeHalationLoc, look.halation.coerceIn(0f, 1f))
+        GLES30.glUniform1f(compositeVignetteLoc, look.vignette.coerceIn(0f, 1f))
+        GLES30.glUniform1f(compositeTimeLoc, elapsedSec)
+
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        GLES30.glBindVertexArray(0)
+    }
+
+    fun release() {
+        surfaceTexture?.setOnFrameAvailableListener(null)
+        runCatching { surfaceTexture?.release() }
+        surfaceTexture = null
+    }
+
+    private fun setupQuadVao() {
+        val quadVertices = floatArrayOf(
+            // x, y, u, v
+            -1f, -1f, 0f, 0f,
+             1f, -1f, 1f, 0f,
+            -1f,  1f, 0f, 1f,
+             1f,  1f, 1f, 1f
+        )
+        val buffer = ByteBuffer
+            .allocateDirect(quadVertices.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply {
+                put(quadVertices)
+                position(0)
+            }
+
+        val vaos = IntArray(1)
+        val vbos = IntArray(1)
+        GLES30.glGenVertexArrays(1, vaos, 0)
+        GLES30.glGenBuffers(1, vbos, 0)
+        vaoId = vaos[0]
+        vboId = vbos[0]
+
+        GLES30.glBindVertexArray(vaoId)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboId)
+        GLES30.glBufferData(
+            GLES30.GL_ARRAY_BUFFER,
+            quadVertices.size * 4,
+            buffer,
+            GLES30.GL_STATIC_DRAW
+        )
+
+        val stride = 4 * 4
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, stride, 0)
+        GLES30.glEnableVertexAttribArray(1)
+        GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, stride, 2 * 4)
+
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        GLES30.glBindVertexArray(0)
+    }
+
+    private fun setupPrograms() {
+        thresholdProgram = linkProgram(CAMERA_VERTEX_SHADER, THRESHOLD_FRAGMENT_SHADER)
+        thresholdTexMatrixLoc = GLES30.glGetUniformLocation(thresholdProgram, "uTexMatrix")
+        thresholdCameraTexLoc = GLES30.glGetUniformLocation(thresholdProgram, "uCameraTex")
+
+        blurProgram = linkProgram(BLUR_VERTEX_SHADER, BLUR_FRAGMENT_SHADER)
+        blurInputTexLoc = GLES30.glGetUniformLocation(blurProgram, "uInputTex")
+        blurTexelStepLoc = GLES30.glGetUniformLocation(blurProgram, "uTexelStep")
+
+        compositeProgram = linkProgram(CAMERA_VERTEX_SHADER, COMPOSITE_FRAGMENT_SHADER)
+        compositeTexMatrixLoc = GLES30.glGetUniformLocation(compositeProgram, "uTexMatrix")
+        compositeCameraTexLoc = GLES30.glGetUniformLocation(compositeProgram, "uCameraTex")
+        compositeHalationTexLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationTex")
+        compositeLutTexLoc = GLES30.glGetUniformLocation(compositeProgram, "uLutTex")
+        compositeLutSizeLoc = GLES30.glGetUniformLocation(compositeProgram, "uLutSize")
+        compositeIntensityLoc = GLES30.glGetUniformLocation(compositeProgram, "uIntensity")
+        compositeGrainLoc = GLES30.glGetUniformLocation(compositeProgram, "uGrain")
+        compositeHalationLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalation")
+        compositeVignetteLoc = GLES30.glGetUniformLocation(compositeProgram, "uVignette")
+        compositeTimeLoc = GLES30.glGetUniformLocation(compositeProgram, "uTime")
+    }
+
+    private fun setupCameraTexture() {
+        val textures = IntArray(1)
+        GLES30.glGenTextures(1, textures, 0)
+        cameraTexId = textures[0]
+        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexId)
+        GLES30.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES30.GL_TEXTURE_MIN_FILTER,
+            GLES30.GL_LINEAR
+        )
+        GLES30.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES30.GL_TEXTURE_MAG_FILTER,
+            GLES30.GL_LINEAR
+        )
+        GLES30.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES30.GL_TEXTURE_WRAP_S,
+            GLES30.GL_CLAMP_TO_EDGE
+        )
+        GLES30.glTexParameteri(
+            GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+            GLES30.GL_TEXTURE_WRAP_T,
+            GLES30.GL_CLAMP_TO_EDGE
+        )
+        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
+    }
+
+    private fun setupLutTexture() {
+        val textures = IntArray(1)
+        GLES30.glGenTextures(1, textures, 0)
+        lutTexId = textures[0]
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTexId)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_R, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, 0)
+    }
+
+    private fun uploadLutTexture(lut: CubeLut) {
+        if (lutTexId == 0) return
+        val buffer = lut.data.duplicate()
+        buffer.position(0)
+        currentLutSize = lut.size.toFloat()
+
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTexId)
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
+        GLES30.glTexImage3D(
+            GLES30.GL_TEXTURE_3D,
+            0,
+            GLES30.GL_RGB16F,
+            lut.size,
+            lut.size,
+            lut.size,
+            0,
+            GLES30.GL_RGB,
+            GLES30.GL_FLOAT,
+            buffer
+        )
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, 0)
+    }
+
+    private fun recreateQuarterResFbos(width: Int, height: Int) {
+        deleteQuarterResFbos()
+        val pairA = createFboWithTexture(width, height)
+        fboA = pairA.first
+        texA = pairA.second
+
+        val pairB = createFboWithTexture(width, height)
+        fboB = pairB.first
+        texB = pairB.second
+    }
+
+    private fun createFboWithTexture(width: Int, height: Int): Pair<Int, Int> {
+        val fbos = IntArray(1)
+        val texs = IntArray(1)
+        GLES30.glGenFramebuffers(1, fbos, 0)
+        GLES30.glGenTextures(1, texs, 0)
+
+        val fbo = fbos[0]
+        val tex = texs[0]
+
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex)
+        GLES30.glTexImage2D(
+            GLES30.GL_TEXTURE_2D,
+            0,
+            GLES30.GL_RGBA8,
+            width,
+            height,
+            0,
+            GLES30.GL_RGBA,
+            GLES30.GL_UNSIGNED_BYTE,
+            null
+        )
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
+        GLES30.glFramebufferTexture2D(
+            GLES30.GL_FRAMEBUFFER,
+            GLES30.GL_COLOR_ATTACHMENT0,
+            GLES30.GL_TEXTURE_2D,
+            tex,
+            0
+        )
+
+        val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+        if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+            Log.e(TAG, "Incomplete FBO status=$status")
+        }
+
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        return fbo to tex
+    }
+
+    private fun deleteQuarterResFbos() {
+        val fbos = intArrayOf(fboA, fboB).filter { it != 0 }.toIntArray()
+        if (fbos.isNotEmpty()) GLES30.glDeleteFramebuffers(fbos.size, fbos, 0)
+        val texs = intArrayOf(texA, texB).filter { it != 0 }.toIntArray()
+        if (texs.isNotEmpty()) GLES30.glDeleteTextures(texs.size, texs, 0)
+        fboA = 0
+        texA = 0
+        fboB = 0
+        texB = 0
+    }
+
+    private fun compileShader(type: Int, source: String): Int {
+        val shader = GLES30.glCreateShader(type)
+        GLES30.glShaderSource(shader, source)
+        GLES30.glCompileShader(shader)
+        val compiled = IntArray(1)
+        GLES30.glGetShaderiv(shader, GLES30.GL_COMPILE_STATUS, compiled, 0)
+        if (compiled[0] == 0) {
+            val info = GLES30.glGetShaderInfoLog(shader)
+            GLES30.glDeleteShader(shader)
+            throw IllegalStateException("Shader compile failed: $info")
+        }
+        return shader
+    }
+
+    private fun linkProgram(vertexSource: String, fragmentSource: String): Int {
+        val vs = compileShader(GLES30.GL_VERTEX_SHADER, vertexSource)
+        val fs = compileShader(GLES30.GL_FRAGMENT_SHADER, fragmentSource)
+        val program = GLES30.glCreateProgram()
+        GLES30.glAttachShader(program, vs)
+        GLES30.glAttachShader(program, fs)
+        GLES30.glLinkProgram(program)
+        val linked = IntArray(1)
+        GLES30.glGetProgramiv(program, GLES30.GL_LINK_STATUS, linked, 0)
+        GLES30.glDeleteShader(vs)
+        GLES30.glDeleteShader(fs)
+        if (linked[0] == 0) {
+            val info = GLES30.glGetProgramInfoLog(program)
+            GLES30.glDeleteProgram(program)
+            throw IllegalStateException("Program link failed: $info")
+        }
+        return program
+    }
+
+    companion object {
+        private const val TAG = "LutRenderer"
+
+        private const val CAMERA_VERTEX_SHADER = """#version 300 es
+layout(location = 0) in vec2 aPosition;
+layout(location = 1) in vec2 aTexCoord;
+
+uniform mat4 uTexMatrix;
+
+out highp vec2 vCameraUv;
+out highp vec2 vScreenUv;
+
+void main() {
+    gl_Position = vec4(aPosition, 0.0, 1.0);
+    vScreenUv = aTexCoord;
+    vCameraUv = (uTexMatrix * vec4(aTexCoord, 0.0, 1.0)).xy;
+}
+"""
+
+        private const val BLUR_VERTEX_SHADER = """#version 300 es
+layout(location = 0) in vec2 aPosition;
+layout(location = 1) in vec2 aTexCoord;
+
+out highp vec2 vScreenUv;
+
+void main() {
+    gl_Position = vec4(aPosition, 0.0, 1.0);
+    vScreenUv = aTexCoord;
+}
+"""
+
+        private const val THRESHOLD_FRAGMENT_SHADER = """#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+precision mediump float;
+
+in highp vec2 vCameraUv;
+uniform samplerExternalOES uCameraTex;
+
+out vec4 fragColor;
+
+void main() {
+    vec3 rgb = texture(uCameraTex, vCameraUv).rgb;
+    float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+    vec3 halo = smoothstep(0.75, 1.0, luma) * vec3(1.0, 0.24, 0.04);
+    fragColor = vec4(halo, 1.0);
+}
+"""
+
+        private const val BLUR_FRAGMENT_SHADER = """#version 300 es
+precision mediump float;
+
+in highp vec2 vScreenUv;
+uniform sampler2D uInputTex;
+uniform highp vec2 uTexelStep;
+
+out vec4 fragColor;
+
+void main() {
+    vec3 sum = texture(uInputTex, vScreenUv).rgb * 0.2270270270;
+    sum += texture(uInputTex, vScreenUv + uTexelStep * 1.3846153846).rgb * 0.3162162162;
+    sum += texture(uInputTex, vScreenUv - uTexelStep * 1.3846153846).rgb * 0.3162162162;
+    sum += texture(uInputTex, vScreenUv + uTexelStep * 3.2307692308).rgb * 0.0702702703;
+    sum += texture(uInputTex, vScreenUv - uTexelStep * 3.2307692308).rgb * 0.0702702703;
+    fragColor = vec4(sum, 1.0);
+}
+"""
+
+        private const val COMPOSITE_FRAGMENT_SHADER = """#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+precision mediump float;
+
+in highp vec2 vCameraUv;
+in highp vec2 vScreenUv;
+
+uniform samplerExternalOES uCameraTex;
+uniform sampler2D uHalationTex;
+uniform highp sampler3D uLutTex;
+uniform highp float uLutSize;
+
+uniform float uIntensity;
+uniform float uGrain;
+uniform float uHalation;
+uniform float uVignette;
+uniform highp float uTime;
+
+out vec4 fragColor;
+
+highp float hash12(highp vec2 p) {
+    highp vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+void main() {
+    vec3 baseColor = texture(uCameraTex, vCameraUv).rgb;
+
+    if (uHalation > 0.001) {
+        vec3 halationGlow = texture(uHalationTex, vScreenUv).rgb;
+        baseColor = clamp(baseColor + halationGlow * (uHalation * 1.15), 0.0, 1.0);
+    }
+
+    highp float scale = (uLutSize - 1.0) / uLutSize;
+    highp float offset = 0.5 / uLutSize;
+    highp vec3 lutCoord = clamp(baseColor, 0.0, 1.0) * scale + offset;
+    vec3 graded = texture(uLutTex, lutCoord).rgb;
+    vec3 color = mix(baseColor, graded, uIntensity);
+
+    if (uGrain > 0.001) {
+        highp float n = hash12(vScreenUv * vec2(1080.0, 1440.0) + fract(uTime) * 257.0) - 0.5;
+        color += vec3(n * uGrain * 0.28);
+    }
+
+    if (uVignette > 0.001) {
+        vec2 centered = vScreenUv - 0.5;
+        float distSq = dot(centered, centered);
+        float vig = clamp(1.0 - distSq * uVignette * 2.4, 0.0, 1.0);
+        color *= vig;
+    }
+
+    fragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+}
+"""
+    }
+}

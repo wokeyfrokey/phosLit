@@ -1,0 +1,21 @@
+# Gradle & Kotlin
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.DS_Store
+
+# Signing & Secrets
+*.jks
+*.keystore
+
+# CI build artifacts
+phosLit-latest.apk
+version.json

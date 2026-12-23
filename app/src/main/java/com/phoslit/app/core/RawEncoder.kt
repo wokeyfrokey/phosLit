@@ -1,0 +1,20 @@
+package com.phoslit.app.core
+
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.TotalCaptureResult
+import android.media.Image
+
+interface RawEncoder {
+    /**
+     * Encodes and saves the captured RAW image and accompanying look sidecar.
+     * Implementations MUST NOT close [image]; CameraController owns [image.close].
+     */
+    fun encodeAndSave(
+        baseName: String,
+        image: Image,
+        characteristics: CameraCharacteristics,
+        result: TotalCaptureResult,
+        cameraId: String,
+        look: LookParams?
+    )
+}

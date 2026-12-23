@@ -1,0 +1,141 @@
+package com.phoslit.app.camera
+
+import android.content.ContentValues
+import android.content.Context
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.DngCreator
+import android.hardware.camera2.TotalCaptureResult
+import android.media.ExifInterface
+import android.media.Image
+import android.os.Environment
+import android.provider.MediaStore
+import com.phoslit.app.core.LookParams
+import com.phoslit.app.core.RawEncoder
+import org.json.JSONObject
+import java.io.IOException
+import java.nio.charset.StandardCharsets
+
+class AndroidRawEncoder(
+    private val context: Context
+) : RawEncoder {
+
+    override fun encodeAndSave(
+        baseName: String,
+        image: Image,
+        characteristics: CameraCharacteristics,
+        result: TotalCaptureResult,
+        cameraId: String,
+        look: LookParams?
+    ) {
+        writeDngAtomic(baseName, image, characteristics, result)
+        writeSidecarAtomic(baseName, image, result, cameraId, look)
+    }
+
+    private fun writeDngAtomic(
+        baseName: String,
+        image: Image,
+        characteristics: CameraCharacteristics,
+        result: TotalCaptureResult
+    ) {
+        val resolver = context.contentResolver
+        val fileName = "$baseName.dng"
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DCIM}/phosLit")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("Failed to create MediaStore entry for $fileName")
+
+        try {
+            val out = resolver.openOutputStream(uri)
+                ?: throw IOException("Failed to open output stream for $uri")
+            out.use { stream ->
+                DngCreator(characteristics, result).use { creator ->
+                    val sensorOrientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+                    creator.setOrientation(sensorOrientationToExif(sensorOrientation))
+                    creator.writeImage(stream, image)
+                }
+            }
+
+            val publishValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            resolver.update(uri, publishValues, null, null)
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
+    }
+
+    private fun writeSidecarAtomic(
+        baseName: String,
+        image: Image,
+        result: TotalCaptureResult,
+        cameraId: String,
+        look: LookParams?
+    ) {
+        val resolver = context.contentResolver
+        val fileName = "$baseName.json"
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOCUMENTS}/phosLit")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+
+        val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val uri = resolver.insert(collection, values)
+            ?: throw IOException("Failed to create MediaStore entry for $fileName")
+
+        try {
+            val json = JSONObject().apply {
+                put("dngFile", "$baseName.dng")
+                put("cameraId", cameraId)
+                put("sensorTimestampNs", result.get(CaptureResult.SENSOR_TIMESTAMP) ?: image.timestamp)
+                put("iso", result.get(CaptureResult.SENSOR_SENSITIVITY) ?: JSONObject.NULL)
+                put("exposureTimeNs", result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: JSONObject.NULL)
+                put("focalLengthMm", result.get(CaptureResult.LENS_FOCAL_LENGTH)?.toDouble() ?: JSONObject.NULL)
+                if (look != null) {
+                    put(
+                        "look",
+                        JSONObject().apply {
+                            put("lutFileName", look.lutFileName ?: JSONObject.NULL)
+                            put("intensity", look.intensity.toDouble())
+                            put("grain", look.grain.toDouble())
+                            put("halation", look.halation.toDouble())
+                            put("vignette", look.vignette.toDouble())
+                        }
+                    )
+                } else {
+                    put("look", JSONObject.NULL)
+                }
+            }
+
+            val out = resolver.openOutputStream(uri)
+                ?: throw IOException("Failed to open output stream for $uri")
+            out.use { stream ->
+                stream.write(json.toString(2).toByteArray(StandardCharsets.UTF_8))
+                stream.flush()
+            }
+
+            val publishValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            resolver.update(uri, publishValues, null, null)
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
+    }
+
+    private fun sensorOrientationToExif(degrees: Int): Int = when ((degrees % 360 + 360) % 360) {
+        90 -> ExifInterface.ORIENTATION_ROTATE_90
+        180 -> ExifInterface.ORIENTATION_ROTATE_180
+        270 -> ExifInterface.ORIENTATION_ROTATE_270
+        else -> ExifInterface.ORIENTATION_NORMAL
+    }
+}
