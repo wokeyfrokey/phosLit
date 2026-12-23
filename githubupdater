@@ -1,0 +1,258 @@
+Downloading release files from a private GitHub repository requires a different approach than a public one, because of two quirks in how GitHub handles security:
+ * Browser download URLs return 404 on private repos. Even if you attach an Authorization header to [https://github.com/OWNER/REPO/releases/download/latest/version.json](https://github.com/OWNER/REPO/releases/download/latest/version.json), GitHub's web frontend ignores API tokens and hides the repo behind a 404. Instead, you must ask the GitHub REST API (api.github.com) for the release's assets list, grab each file's internal API url, and request it with Accept: application/octet-stream.
+ * The 302 Redirect Trap. When you request an asset from api.github.com, GitHub doesn't stream the file directly—it replies with a 302 Found redirect pointing to a temporary, pre-signed cloud storage URL (objects.githubusercontent.com). If you forward your GitHub Authorization: Bearer header to that storage server, it rejects the request with 400 Bad Request because it already has its own URL signature. The fix: Disable automatic redirects (instanceFollowRedirects = false), read the Location header from GitHub's 302 response, and then open a fresh, unauthenticated connection to that temporary URL to stream the bytes.
+[phosLit] ──(1) GET api.github.com/.../releases/tags/latest (+ Bearer PAT)──► [GitHub API]
+          ◄── returns JSON with asset API URLs for version.json & .apk ──────┘
+
+[phosLit] ──(2) GET asset.url (+ Bearer PAT, Accept: octet-stream, NO redirect)──► [GitHub API]
+          ◄── 302 Found + Location: https://objects.githubusercontent.com/... ────┘
+
+[phosLit] ──(3) GET Location URL (NO Authorization header)──► [GitHub CDN]
+          ◄── streams version.json or phosLit-latest.apk ────┘
+
+1. Updated updater/GitHubUpdater.kt
+Replace your GitHubUpdater.kt with this version. It uses the exact same zero-dependency HttpURLConnection stack, adds the 2-step redirect helper, and works for both private repos (when githubToken is provided) and public repos (if githubToken is blank).
+package com.phoslit.app.updater
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import com.phoslit.app.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class CommitUpdateInfo(
+    val shortSha: String,
+    val versionCode: Int,
+    val commitMessage: String,
+    val apkAssetApiUrl: String
+)
+
+class GitHubUpdater(
+    private val context: Context,
+    private val githubOwner: String,
+    private val githubRepo: String,
+    private val githubToken: String // Fine-grained PAT (Contents: Read-only)
+) {
+    private val releaseByTagUrl: String
+        get() = "https://api.github.com/repos/$githubOwner/$githubRepo/releases/tags/latest"
+
+    /**
+     * 1. Queries the GitHub Releases API for the "latest" tag.
+     * 2. Finds the API asset URLs for version.json and phosLit-latest.apk.
+     * 3. Downloads version.json and compares it against BuildConfig.GIT_SHA.
+     */
+    suspend fun checkForUpdate(): CommitUpdateInfo? = withContext(Dispatchers.IO) {
+        val releaseJson = fetchApiJson(releaseByTagUrl) ?: return@withContext null
+        val assets = releaseJson.optJSONArray("assets") ?: return@withContext null
+
+        var versionAssetUrl: String? = null
+        var apkAssetUrl: String? = null
+
+        for (i in 0 until assets.length()) {
+            val asset = assets.getJSONObject(i)
+            when (asset.optString("name")) {
+                "version.json" -> versionAssetUrl = asset.optString("url")
+                "phosLit-latest.apk" -> apkAssetUrl = asset.optString("url")
+            }
+        }
+
+        if (versionAssetUrl.isNullOrBlank() || apkAssetUrl.isNullOrBlank()) {
+            return@withContext null
+        }
+
+        val manifestText = downloadAssetText(versionAssetUrl) ?: return@withContext null
+        val manifest = JSONObject(manifestText)
+
+        val remoteSha = manifest.getString("shortSha")
+        val remoteVersionCode = manifest.getInt("versionCode")
+        val message = manifest.optString("commitMessage", "New commit build")
+
+        val isNewer = remoteSha != BuildConfig.GIT_SHA && remoteVersionCode >= BuildConfig.VERSION_CODE
+        if (isNewer) CommitUpdateInfo(remoteSha, remoteVersionCode, message, apkAssetUrl) else null
+    }
+
+    /**
+     * Resolves the authenticated GitHub asset redirect, then streams the APK
+     * into cacheDir/updates/phosLit-latest.apk with 0..100 progress callbacks.
+     */
+    suspend fun downloadApk(
+        apkAssetApiUrl: String,
+        onProgress: (percent: Int) -> Unit
+    ): File = withContext(Dispatchers.IO) {
+        val signedDownloadUrl = resolveAssetDownloadUrl(apkAssetApiUrl)
+        val updateDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val apkFile = File(updateDir, "phosLit-latest.apk")
+
+        val conn = (URL(signedDownloadUrl).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = true
+            connectTimeout = 10_000
+            readTimeout = 30_000
+            // Deliberately NO Authorization header here — pre-signed CDN URLs reject it
+        }
+
+        try {
+            if (conn.responseCode != HttpURLConnection.HTTP_OK) {
+                error("APK download failed: HTTP ${conn.responseCode}")
+            }
+            val totalBytes = conn.contentLengthLong
+            conn.inputStream.use { input ->
+                apkFile.outputStream().use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    var downloaded = 0L
+                    var read: Int
+                    while (input.read(buffer).also { read = it } != -1) {
+                        output.write(buffer, 0, read)
+                        downloaded += read
+                        if (totalBytes > 0) {
+                            onProgress(((downloaded * 100) / totalBytes).toInt())
+                        }
+                    }
+                }
+            }
+            apkFile
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun triggerInstall(apkFile: File) {
+        if (!context.packageManager.canRequestPackageInstalls()) {
+            val settingsIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(settingsIntent)
+            return
+        }
+
+        val apkUri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apkFile
+        )
+
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(installIntent)
+    }
+
+    // --- Private GitHub API Helpers ---
+
+    private fun fetchApiJson(apiUrl: String): JSONObject? {
+        val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 8_000
+            readTimeout = 8_000
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            setRequestProperty("Cache-Control", "no-cache")
+            if (githubToken.isNotBlank()) {
+                setRequestProperty("Authorization", "Bearer $githubToken")
+            }
+        }
+
+        return try {
+            if (conn.responseCode != HttpURLConnection.HTTP_OK) return null
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            JSONObject(body)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun downloadAssetText(assetApiUrl: String): String? {
+        val signedUrl = resolveAssetDownloadUrl(assetApiUrl)
+        val conn = (URL(signedUrl).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = true
+            connectTimeout = 8_000
+            readTimeout = 8_000
+        }
+        return try {
+            if (conn.responseCode != HttpURLConnection.HTTP_OK) return null
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * Calls GitHub's asset API with Accept: application/octet-stream and
+     * instanceFollowRedirects = false to capture the temporary pre-signed CDN URL.
+     */
+    private fun resolveAssetDownloadUrl(assetApiUrl: String): String {
+        val conn = (URL(assetApiUrl).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
+            connectTimeout = 8_000
+            readTimeout = 8_000
+            setRequestProperty("Accept", "application/octet-stream")
+            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            if (githubToken.isNotBlank()) {
+                setRequestProperty("Authorization", "Bearer $githubToken")
+            }
+        }
+
+        return try {
+            val code = conn.responseCode
+            if (code in 300..399) {
+                conn.getHeaderField("Location")
+                    ?: error("GitHub asset redirect missing Location header")
+            } else if (code == HttpURLConnection.HTTP_OK) {
+                // Fallback in case the endpoint serves bytes directly
+                assetApiUrl
+            } else {
+                error("Failed to resolve GitHub asset: HTTP $code")
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+}
+
+2. Create & Inject the Fine-Grained PAT Safely
+Never paste your token directly into MainActivity.kt—if you push it to GitHub, GitHub's secret scanner will automatically revoke it. Instead, inject it at build time through BuildConfig.
+Step A: Create the Fine-Grained Token on GitHub
+ * Go to GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token.
+ * Under Repository access, choose Only select repositories and pick phosLit.
+ * Under Permissions → Repository permissions, set Contents to Read-only (leave everything else as No access).
+ * Copy the token (github_pat_...) and add it to your repo's Settings → Secrets and variables → Actions as UPDATER_GITHUB_PAT.
+Step B: Expose It in app/build.gradle.kts
+Inside defaultConfig in app/build.gradle.kts, add one line:
+val githubPat = System.getenv("UPDATER_GITHUB_PAT") ?: ""
+
+android {
+    defaultConfig {
+        // ... existing fields ...
+        buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
+        buildConfigField("String", "GITHUB_PAT", "\"$githubPat\"")
+    }
+}
+
+Step C: Pass It in .github/workflows/build-head.yml
+In the Build signed release APK step's env: block, add:
+          UPDATER_GITHUB_PAT: ${{ secrets.UPDATER_GITHUB_PAT }}
+
+Step D: Pass BuildConfig.GITHUB_PAT in MainActivity.kt
+private val updater by lazy {
+    GitHubUpdater(
+        context = this,
+        githubOwner = "YOUR_GITHUB_USERNAME",
+        githubRepo = "phosLit",
+        githubToken = BuildConfig.GITHUB_PAT
+    )
+}
+
+And in downloadAndInstall(), pass update.apkAssetApiUrl instead of update.apkUrl:
+updater.downloadApk(update.apkAssetApiUrl) { percent ->
+    runOnUiThread { binding.tvActiveLut.text = "UPD $percent%" }
+}
+
+(Note: Embedding a read-only token in BuildConfig is fine for a personal APK installed only on your own S24 Ultra, because the token can only read that one repo and expires whenever you choose. If you ever distribute the APK to other people, remove GITHUB_PAT from BuildConfig and prompt for the token in an in-app settings dialog instead.)
