@@ -1,0 +1,41 @@
+The cleanest way to consolidate phosLit is a pure Kotlin + Camera2 + OpenGL ES 3.0 core for v1.0, engineered with strict interface boundaries so you can drop in a Rust native module or Vulkan RAW compute pipeline later without rewriting the app.
+This gives you a fast, shippable camera today while fixing all three real bottlenecks—DNG write stalls, preview/RAW color drift, and blocky halation—without taking on 1,500 lines of C++/JNI boilerplate upfront.
+Consolidated Data Flow
+[S24 Ultra Physical Sensor]
+       │
+       ├──► Preview Stream (≤1920px, Flat ISP)
+       │         │
+       │         ▼ (Zero-copy SurfaceTexture + OnFrameAvailableListener)
+       │    [GLES 3.0 LutRenderer — RENDERMODE_WHEN_DIRTY]
+       │         ├── Pass 1: 1/4-res Highlight Threshold FBO
+       │         ├── Pass 2–3: 1/4-res Separable Gaussian Blur (H → V)
+       │         └── Pass 4: Composite Halation + 33³ 3D LUT + Grain + Vignette
+       │
+       └──► Capture Stream (RAW_SENSOR, maxImages = 4)
+                 │
+                 ▼ (Matched by SENSOR_TIMESTAMP queue)
+            [Async DngWriter — Bounded IO Pool]
+                 ├──► DCIM/phosLit/phosLit_<ts>.dng (Untouched RAW)
+                 └──► DCIM/phosLit/phosLit_<ts>.json (Active Template Sidecar)
+
+Layer-by-Layer Architecture
+1. Camera2 & Async Capture (CameraController.kt + DngWriter.kt)
+ * Physical Lens Enumeration: Keep querying back-facing cameras with REQUEST_AVAILABLE_CAPABILITIES_RAW to expose the S24 Ultra's UW, Main, 3x, and 5x lenses directly.
+ * Flat Preview Profile: Cap preview SurfaceTexture resolution to ≤1920px wide matching the viewport aspect ratio, and disable extra ISP processing (EDGE_MODE_OFF, NOISE_REDUCTION_MODE_OFF, and a flatter TONEMAP_MODE where supported) so Rec.709 creative LUTs don't clip as aggressively.
+ * Timestamp-Matched RAW Queue: Replace the single lastCaptureResult field with a small thread-safe map/queue keyed by SENSOR_TIMESTAMP, pairing every ImageReader frame (maxImages = 4) with its exact TotalCaptureResult before writing.
+ * Decoupled Disk I/O: Move DngCreator.writeImage() off bgHandler onto a dedicated single- or dual-thread ExecutorService (Dispatchers.IO). Every DNG write also drops a tiny .json sidecar recording the active LUT filename and grain/halation/vignette values so your exact viewfinder look is preserved alongside the untouched RAW.
+2. GPU Viewfinder & Film Engine (LutRenderer.kt — OpenGL ES 3.0)
+ * Event-Driven Frame Pacing: Switch GLSurfaceView from RENDERMODE_CONTINUOUSLY to RENDERMODE_WHEN_DIRTY, calling requestRender() inside SurfaceTexture.OnFrameAvailableListener. This locks GPU work to the sensor's actual 30/60 fps cadence and roughly halves live-framing power draw.
+ * 4-Pass 1/4-Res Halation Pipeline: Replace the 4-tap shader hack with three lightweight 1/4-resolution FBOs (threshold \rightarrow horizontal Gaussian blur \rightarrow vertical Gaussian blur), then composite the soft red-orange bloom in the final full-res pass.
+ * Cache-Friendly 3D LUT & Zero Per-Frame Allocations: Target 33³ GL_RGB16F textures (~288 KB, stays hot in Adreno 750 texture cache), cache all glGetUniformLocation and glGetAttribLocation IDs once in onSurfaceCreated, and keep grain/vignette math in mediump while reserving highp for UVs and LUT coordinates.
+3. App Shell & Templates (MainActivity.kt, TemplateStore.kt, CubeLutParser.kt)
+ * Keep the UI & Storage in Kotlin: MainActivity, permissions, OpenDocument .cube picker, MediaStore URIs, and JSON template persistence stay in standard Kotlin with zero native build friction.
+ * Background LUT Parsing: Run CubeLutParser.parse() on Dispatchers.Default rather than the main UI thread so importing a large 65³ DaVinci Resolve .cube file never hitches the interface.
+Module Map & Future Upgrade Seams
+Design three clean interfaces now so you never have to refactor the rest of the app if you decide to go deeper later:
+| Module | v1.0 Implementation (Ship Fast) | v2.0 Drop-In Upgrade (If Needed) |
+|---|---|---|
+| ViewfinderRenderer | OpenGL ES 3.0 (SurfaceTexture + 1/4-res FBO halation + 3D LUT) | Vulkan Compute (AHardwareBuffer RAW Bayer demosaic + COLOR_CORRECTION_TRANSFORM + linear HDR bloom) |
+| RawEncoder | Android DngCreator on bounded ExecutorService + JSON sidecar | Rust crate (cargo-ndk) for fast lossless-compressed DNG encoding & XMP embedding |
+| LutParser | Kotlin streaming CubeLutParser on Dispatchers.Default | Rust SIMD .cube parser & tetrahedral interpolation pre-bake |
+This keeps phosLit lean, under ~700 lines of pure Kotlin, thermal-friendly on the S24 Ultra, and genuinely usable for shooting RAW right away—while leaving clean doors open for Rust or Vulkan only if you later decide to build a full custom RAW demosaic engine.
