@@ -1,0 +1,425 @@
+This refactored CameraController.kt decouples disk I/O from the Camera2 callback thread, increases the ImageReader buffer pool to maxImages = 4, correlates every RAW_SENSOR frame with its exact TotalCaptureResult by SENSOR_TIMESTAMP, and writes a matching JSON sidecar containing the active look and exposure metadata.
+Key Changes Made
+ * Timestamp Correlation (SENSOR_TIMESTAMP): Replaces the single lastCaptureResult field with thread-safe pendingImages and pendingResults maps. Because Camera2 can deliver onImageAvailable and onCaptureCompleted in either order, whichever arrives second triggers the write.
+ * Burst-Safe Acquisition (acquireNextImage + maxImages = 4): Replaces acquireLatestImage() (which silently drops queued frames during rapid taps) with acquireNextImage() and 4 buffer slots.
+ * Race-Free Async I/O (SingleThreadExecutor): Offloads DngCreator.writeImage() off bgHandler onto a dedicated I/O worker. Closing the old ImageReader on lens switch or onPause() is queued onto the same executor so in-flight DNG writes finish cleanly instead of crashing with an already-closed Image.
+ * Atomic Writes (IS_PENDING) & Scoped-Storage Sidecars: Uses MediaStore.MediaColumns.IS_PENDING so the gallery never reads a half-written DNG. Because Android 14+ MediaProvider rejects application/json inserts inside DCIM/, the JSON sidecar is written to Documents/phosLit/ with the exact same timestamped base filename (phosLit_<stamp>.json) and a dngFile reference.
+Refactored CameraController.kt
+package com.phoslit.app.camera
+
+import android.annotation.SuppressLint
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.*
+import android.media.Image
+import android.media.ImageReader
+import android.os.Environment
+import android.os.Handler
+import android.os.HandlerThread
+import android.provider.MediaStore
+import android.util.Log
+import android.view.Surface
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.*
+import java.util.concurrent.Executors
+
+data class RawLens(val cameraId: String, val label: String, val focalLengthMm: Float)
+
+data class CaptureLookMetadata(
+    val lutFileName: String? = null,
+    val intensity: Float = 1.0f,
+    val grain: Float = 0.0f,
+    val halation: Float = 0.0f,
+    val vignette: Float = 0.0f
+)
+
+class CameraController(
+    private val context: Context,
+    private val onCaptureSaved: ((fileName: String, success: Boolean) -> Unit)? = null
+) {
+
+    private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+    private val bgThread = HandlerThread("phosLitCamera").apply { start() }
+    private val bgHandler = Handler(bgThread.looper)
+
+    // Single-threaded IO executor guarantees FIFO writes and safe ImageReader teardown
+    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "phosLitDngWriter").apply { priority = Thread.NORM_PRIORITY - 1 }
+    }
+
+    private var cameraDevice: CameraDevice? = null
+    private var captureSession: CameraCaptureSession? = null
+    private var rawReader: ImageReader? = null
+    private var previewSurface: Surface? = null
+    private var characteristics: CameraCharacteristics? = null
+    private var activeCameraId: String? = null
+
+    private data class PendingResult(
+        val result: TotalCaptureResult,
+        val characteristics: CameraCharacteristics,
+        val cameraId: String,
+        val look: CaptureLookMetadata?
+    )
+
+    private val pendingLock = Any()
+    private val pendingImages = LinkedHashMap<Long, Image>()
+    private val pendingResults = LinkedHashMap<Long, PendingResult>()
+
+    var manualIso: Int = 200
+    var manualExposureNs: Long = 8_000_000L // 1/125s
+
+    fun discoverRawLenses(): List<RawLens> {
+        val lenses = mutableListOf<RawLens>()
+        for (id in cameraManager.cameraIdList) {
+            val c = cameraManager.getCameraCharacteristics(id)
+            if (c.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) continue
+            val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: continue
+            if (!caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW)) continue
+
+            val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: 0f
+            val label = when {
+                focal < 3.0f -> "UW"
+                focal < 8.0f -> "MAIN"
+                focal < 12.0f -> "3X"
+                else -> "5X"
+            }
+            lenses.add(RawLens(id, "$label (${"%.1f".format(focal)}mm)", focal))
+        }
+        return lenses.sortedBy { it.focalLengthMm }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun open(cameraId: String, surfaceTexture: SurfaceTexture) {
+        close()
+        val c = cameraManager.getCameraCharacteristics(cameraId)
+        characteristics = c
+        activeCameraId = cameraId
+
+        val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
+        val rawSize = map.getOutputSizes(ImageFormat.RAW_SENSOR).maxByOrNull { it.width * it.height } ?: return
+        val previewSize = map.getOutputSizes(SurfaceTexture::class.java)
+            .filter { it.width <= 1920 && it.height <= 1440 }
+            .maxByOrNull { it.width * it.height } ?: return
+
+        surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
+        previewSurface = Surface(surfaceTexture)
+
+        rawReader = ImageReader.newInstance(
+            rawSize.width,
+            rawSize.height,
+            ImageFormat.RAW_SENSOR,
+            MAX_RAW_IMAGES
+        ).apply {
+            setOnImageAvailableListener({ reader ->
+                val image = reader.acquireNextImage() ?: return@setOnImageAvailableListener
+                onRawImageArrived(image)
+            }, bgHandler)
+        }
+
+        cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
+            override fun onOpened(device: CameraDevice) {
+                cameraDevice = device
+                createSession(device)
+            }
+
+            override fun onDisconnected(device: CameraDevice) {
+                device.close()
+                cameraDevice = null
+            }
+
+            override fun onError(device: CameraDevice, error: Int) {
+                Log.e(TAG, "Camera error: $error")
+                device.close()
+                cameraDevice = null
+            }
+        }, bgHandler)
+    }
+
+    private fun createSession(device: CameraDevice) {
+        val pSurface = previewSurface ?: return
+        val rSurface = rawReader?.surface ?: return
+
+        device.createCaptureSession(
+            listOf(pSurface, rSurface),
+            object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(session: CameraCaptureSession) {
+                    captureSession = session
+                    startPreview()
+                }
+
+                override fun onConfigureFailed(session: CameraCaptureSession) {
+                    Log.e(TAG, "Capture session configuration failed")
+                }
+            },
+            bgHandler
+        )
+    }
+
+    fun startPreview() {
+        val device = cameraDevice ?: return
+        val session = captureSession ?: return
+        val pSurface = previewSurface ?: return
+
+        val req = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+            addTarget(pSurface)
+            set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+            // Keep preview cleaner/flatter for Rec.709 creative LUTs
+            set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
+            set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_OFF)
+        }
+        session.setRepeatingRequest(req.build(), null, bgHandler)
+    }
+
+    fun captureRaw(useManual: Boolean = false, look: CaptureLookMetadata? = null) {
+        val device = cameraDevice ?: return
+        val session = captureSession ?: return
+        val rSurface = rawReader?.surface ?: return
+        val c = characteristics ?: return
+        val camId = activeCameraId ?: return
+
+        val req = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+            addTarget(rSurface)
+            setTag(look)
+            if (useManual) {
+                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                set(CaptureRequest.SENSOR_SENSITIVITY, manualIso)
+                set(CaptureRequest.SENSOR_EXPOSURE_TIME, manualExposureNs)
+            } else {
+                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            }
+        }
+
+        session.capture(req.build(), object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(
+                session: CameraCaptureSession,
+                request: CaptureRequest,
+                result: TotalCaptureResult
+            ) {
+                val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
+                val capturedLook = request.tag as? CaptureLookMetadata
+                onCaptureResultArrived(ts, PendingResult(result, c, camId, capturedLook))
+            }
+
+            override fun onCaptureFailed(
+                session: CameraCaptureSession,
+                request: CaptureRequest,
+                failure: CaptureFailure
+            ) {
+                Log.e(TAG, "RAW capture failed: reason=${failure.reason}")
+            }
+        }, bgHandler)
+    }
+
+    private fun onRawImageArrived(image: Image) {
+        val ts = image.timestamp
+        val matchedResult: PendingResult? = synchronized(pendingLock) {
+            val res = pendingResults.remove(ts)
+            if (res == null) {
+                pendingImages[ts] = image
+                trimStaleImagesLocked()
+            }
+            res
+        }
+        if (matchedResult != null) {
+            dispatchAsyncWrite(image, matchedResult)
+        }
+    }
+
+    private fun onCaptureResultArrived(ts: Long, pending: PendingResult) {
+        val matchedImage: Image? = synchronized(pendingLock) {
+            val img = pendingImages.remove(ts)
+            if (img == null) {
+                pendingResults[ts] = pending
+                trimStaleResultsLocked()
+            }
+            img
+        }
+        if (matchedImage != null) {
+            dispatchAsyncWrite(matchedImage, pending)
+        }
+    }
+
+    private fun trimStaleImagesLocked() {
+        while (pendingImages.size > MAX_PENDING_ENTRIES) {
+            val oldestKey = pendingImages.keys.first()
+            pendingImages.remove(oldestKey)?.close()
+        }
+    }
+
+    private fun trimStaleResultsLocked() {
+        while (pendingResults.size > MAX_PENDING_ENTRIES) {
+            val oldestKey = pendingResults.keys.first()
+            pendingResults.remove(oldestKey)
+        }
+    }
+
+    private fun dispatchAsyncWrite(image: Image, pending: PendingResult) {
+        if (ioExecutor.isShutdown) {
+            image.close()
+            return
+        }
+        ioExecutor.execute {
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+            val baseName = "phosLit_$stamp"
+            var success = false
+            try {
+                writeDng(baseName, image, pending.characteristics, pending.result)
+                writeSidecarJson(baseName, pending)
+                success = true
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed writing RAW/sidecar for $baseName", e)
+            } finally {
+                image.close()
+                onCaptureSaved?.invoke("$baseName.dng", success)
+            }
+        }
+    }
+
+    private fun writeDng(
+        baseName: String,
+        image: Image,
+        c: CameraCharacteristics,
+        result: TotalCaptureResult
+    ) {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "$baseName.dng")
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DCIM}/phosLit")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: error("MediaStore insert failed for $baseName.dng")
+
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                DngCreator(c, result).use { dng ->
+                    dng.writeImage(out, image)
+                }
+            } ?: error("Could not open OutputStream for $uri")
+
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } catch (e: Exception) {
+            resolver.delete(uri, null, null)
+            throw e
+        }
+    }
+
+    private fun writeSidecarJson(baseName: String, pending: PendingResult) {
+        val resolver = context.contentResolver
+        val look = pending.look
+        val res = pending.result
+
+        val json = JSONObject().apply {
+            put("dngFile", "$baseName.dng")
+            put("cameraId", pending.cameraId)
+            put("sensorTimestampNs", res.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L)
+            put("iso", res.get(CaptureResult.SENSOR_SENSITIVITY) ?: JSONObject.NULL)
+            put("exposureTimeNs", res.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: JSONObject.NULL)
+            put("focalLengthMm", res.get(CaptureResult.LENS_FOCAL_LENGTH)?.toDouble() ?: JSONObject.NULL)
+            put("look", JSONObject().apply {
+                put("lutFileName", look?.lutFileName ?: JSONObject.NULL)
+                put("intensity", (look?.intensity ?: 0f).toDouble())
+                put("grain", (look?.grain ?: 0f).toDouble())
+                put("halation", (look?.halation ?: 0f).toDouble())
+                put("vignette", (look?.vignette ?: 0f).toDouble())
+            })
+        }
+
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "$baseName.json")
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOCUMENTS}/phosLit")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+
+        val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val uri = resolver.insert(collection, values) ?: return
+
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                out.write(json.toString(2).toByteArray(Charsets.UTF_8))
+            }
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } catch (e: Exception) {
+            resolver.delete(uri, null, null)
+            Log.w(TAG, "Sidecar JSON write failed for $baseName", e)
+        }
+    }
+
+    fun close() {
+        captureSession?.close()
+        captureSession = null
+        cameraDevice?.close()
+        cameraDevice = null
+
+        synchronized(pendingLock) {
+            pendingImages.values.forEach { it.close() }
+            pendingImages.clear()
+            pendingResults.clear()
+        }
+
+        val readerToClose = rawReader
+        rawReader = null
+        if (readerToClose != null) {
+            if (!ioExecutor.isShutdown) {
+                ioExecutor.execute { readerToClose.close() }
+            } else {
+                readerToClose.close()
+            }
+        }
+
+        previewSurface?.release()
+        previewSurface = null
+    }
+
+    fun release() {
+        close()
+        ioExecutor.shutdown()
+        bgThread.quitSafely()
+    }
+
+    companion object {
+        private const val TAG = "phosLit"
+        private const val MAX_RAW_IMAGES = 4
+        private const val MAX_PENDING_ENTRIES = 6
+    }
+}
+
+Matching Updates in MainActivity.kt
+Pass the live look snapshot when tapping the shutter, surface the async save callback on the UI thread, and call release() in onDestroy():
+// 1. In onCreate():
+cameraController = CameraController(this) { fileName, success ->
+    runOnUiThread {
+        val msg = if (success) "Saved $fileName" else "Failed to save $fileName"
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+}
+
+// 2. In setupControls() shutter listener:
+binding.btnShutter.setOnClickListener {
+    val currentLook = CaptureLookMetadata(
+        lutFileName = activeLutFileName,
+        intensity = lutRenderer.lutIntensity,
+        grain = lutRenderer.filmGrain,
+        halation = lutRenderer.halation,
+        vignette = lutRenderer.vignette
+    )
+    cameraController.captureRaw(useManual = false, look = currentLook)
+}
+
+// 3. Add onDestroy():
+override fun onDestroy() {
+    super.onDestroy()
+    cameraController.release()
+}
+
+Ready to upgrade LutRenderer.kt next with the 1/4-res FBO Gaussian halation pass, cached uniforms, and RENDERMODE_WHEN_DIRTY?
