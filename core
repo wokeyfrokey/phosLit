@@ -1,0 +1,160 @@
+Updated Project Structure
+Separating core/ (interfaces and shared data models) from platform implementations lets you keep v1.0 100% pure Kotlin while reserving clean drop-in directories for a future Rust crate (cargo-ndk) or Vulkan C++ module.
+phosLit/
+├── settings.gradle.kts
+├── build.gradle.kts
+├── rust-core/                      # [v2.0 optional] Cargo crate (SIMD .cube parser + DNG encoder)
+└── app/
+    ├── build.gradle.kts
+    └── src/main/
+        ├── AndroidManifest.xml
+        ├── cpp/                    # [v2.0 optional] Vulkan compute demosaic + AHardwareBuffer interop
+        ├── res/layout/activity_main.xml
+        └── java/com/phoslit/app/
+            ├── MainActivity.kt
+            ├── core/
+            │   ├── LookParams.kt          # Shared immutable look state (UI + Renderer + Sidecar)
+            │   ├── LutParser.kt           # Interface: .cube parsing
+            │   ├── RawEncoder.kt          # Interface: DNG + sidecar persistence
+            │   └── ViewfinderRenderer.kt  # Interface: Live preview surface & grading
+            ├── camera/
+            │   ├── CameraController.kt    # Uses RawEncoder & PreviewSurfaceProvider
+            │   └── AndroidRawEncoder.kt   # v1.0 impl: DngCreator + MediaStore JSON sidecar
+            ├── gl/
+            │   └── GlesViewfinder.kt      # v1.0 impl: GLSurfaceView + 1/4-res FBO LutRenderer
+            ├── lut/
+            │   └── KotlinLutParser.kt     # v1.0 impl: Dispatchers.Default .cube parser
+            └── templates/
+                └── TemplateStore.kt
+
+Core Interfaces & Shared Models (core/)
+1. core/LookParams.kt
+Unifies what the sliders edit, what the GPU renders, and what the sidecar JSON saves.
+package com.phoslit.app.core
+
+import java.nio.FloatBuffer
+
+data class LookParams(
+    val lutFileName: String? = null,
+    val intensity: Float = 1.0f,
+    val grain: Float = 0.08f,
+    val halation: Float = 0.15f,
+    val vignette: Float = 0.18f
+)
+
+/**
+ * Direct-allocated FloatBuffer (size³ * 3 floats, native byte order).
+ * Directly consumable by GLES glTexImage3D, Vulkan staging buffers, and Rust FFI.
+ */
+data class CubeLut(
+    val title: String,
+    val size: Int,
+    val data: FloatBuffer
+)
+
+2. core/LutParser.kt
+Taking ByteArray instead of InputStream makes it trivial to pass raw file bytes across JNI into a Rust parse_cube(&[u8]) function later without stream callbacks.
+package com.phoslit.app.core
+
+interface LutParser {
+    suspend fun parse(bytes: ByteArray, fallbackTitle: String = "Untitled LUT"): CubeLut
+    fun createIdentity(size: Int = 17): CubeLut
+}
+
+v1.0 Implementation (lut/KotlinLutParser.kt):
+Runs on Dispatchers.Default so large 65³ DaVinci Resolve .cube files never hitch the UI thread.
+package com.phoslit.app.lut
+
+import com.phoslit.app.core.CubeLut
+import com.phoslit.app.core.LutParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
+
+class KotlinLutParser : LutParser {
+    override suspend fun parse(bytes: ByteArray, fallbackTitle: String): CubeLut =
+        withContext(Dispatchers.Default) {
+            CubeLutParser.parse(ByteArrayInputStream(bytes), fallbackTitle)
+        }
+
+    override fun createIdentity(size: Int): CubeLut = CubeLutParser.createIdentity(size)
+}
+
+3. core/RawEncoder.kt
+Passing the Image directly lets v1.0 hand it to Android's DngCreator, while a v2.0 Rust implementation can read image.planes[0].buffer (zero-copy direct ByteBuffer) straight into a native lossless DNG compressor.
+package com.phoslit.app.core
+
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.TotalCaptureResult
+import android.media.Image
+
+interface RawEncoder {
+    /**
+     * Called on the background IO worker thread.
+     * Implementations must NOT close [image]; CameraController owns its lifecycle.
+     */
+    fun encodeAndSave(
+        baseName: String,
+        image: Image,
+        characteristics: CameraCharacteristics,
+        result: TotalCaptureResult,
+        cameraId: String,
+        look: LookParams?
+    )
+}
+
+4. core/ViewfinderRenderer.kt
+The most important seam for Vulkan: CameraController should accept a generic Surface (and a size callback), not a SurfaceTexture.
+ * In v1.0 (GLES), GlesViewfinder wraps a GLSurfaceView and supplies Surface(surfaceTexture).
+ * In v2.0 (Vulkan), VulkanViewfinder wraps a standard SurfaceView + ImageReader (HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE) and supplies imageReader.surface—zero changes required in CameraController or MainActivity.
+package com.phoslit.app.core
+
+import android.util.Size
+import android.view.Surface
+import android.view.View
+
+interface ViewfinderRenderer {
+    /** The Android View to attach inside activity_main.xml's preview container. */
+    val view: View
+
+    /**
+     * Invoked when the renderer's input Surface is ready for Camera2.
+     * [configureSize] lets CameraController set the optimal preview resolution
+     * (e.g., SurfaceTexture.setDefaultBufferSize in GLES, or ImageReader dimensions in Vulkan).
+     */
+    fun setOnSurfaceReadyListener(listener: (configureSize: (Size) -> Surface) -> Unit)
+
+    fun setLook(params: LookParams)
+    fun setLut(lut: CubeLut)
+
+    fun onResume()
+    fun onPause()
+    fun release()
+}
+
+Wiring It Together in MainActivity.kt
+Replace <android.opengl.GLSurfaceView> in activity_main.xml with a plain <FrameLayout ... android:id="@+id/previewContainer"/>, then inject your chosen implementations in one place:
+// Single swap point for v1.0 (Kotlin/GLES) vs v2.0 (Rust/Vulkan)
+private val lutParser: LutParser = KotlinLutParser()            // v2.0 -> RustLutParser()
+private val rawEncoder: RawEncoder = AndroidRawEncoder(this)    // v2.0 -> RustDngEncoder(this)
+private lateinit var viewfinder: ViewfinderRenderer             // v2.0 -> VulkanViewfinder(this)
+
+override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    // ...
+    viewfinder = GlesViewfinder(this)
+    binding.previewContainer.addView(viewfinder.view)
+
+    cameraController = CameraController(this, rawEncoder) { fileName, success ->
+        runOnUiThread {
+            Toast.makeText(this, if (success) "Saved $fileName" else "Failed $fileName", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    viewfinder.setOnSurfaceReadyListener { configureSize ->
+        previewSurfaceFactory = configureSize
+        runOnUiThread { startCameraIfReady() }
+    }
+}
+
+With these three interfaces in place, MainActivity, TemplateStore, and CameraController never need to know whether a .cube file was parsed by Kotlin or Rust, whether a DNG was written by DngCreator or a native crate, or whether the viewfinder is backed by OpenGL ES 3.0 or a Vulkan compute pipeline.
