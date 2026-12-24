@@ -147,10 +147,15 @@ class MainActivity : AppCompatActivity() {
     /** uptimeMillis of the last ORIGINAL bypass release (focus-tap suppression). */
     private var lastBypassExitMs = 0L
 
+    /** True once a gesture grows a second pointer (pinch), killing tap intent. */
+    private var gestureMultiPointer = false
+
     /**
-     * Single-tap detector for Camera2 tap-to-focus on the live viewfinder page.
-     * onSingleTapConfirmed (not onSingleTapUp) deliberately waits out the
-     * long-press timeout so a before/after hold never also burns a focus tap.
+     * Single-tap detector for Camera2 tap-to-focus on the live viewfinder.
+     * Fed from the activity's dispatchTouchEvent, so it observes every gesture
+     * no matter which child (the pager included) consumes the stream.
+     * onSingleTapConfirmed waits out the long-press timeout so a before/after
+     * hold never also burns a focus tap.
      */
     private val focusGestureDetector by lazy {
         GestureDetector(
@@ -487,15 +492,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun attachBeforeAfterHold(target: View?, scene: Int?) {
         target?.setOnTouchListener { _, event ->
-            // The live page doubles as the tap-to-focus surface: feed the tap
-            // detector first, then run the editor bypass-hold logic unchanged.
-            if (scene == null) focusGestureDetector.onTouchEvent(event)
-            if (!isEditorOpen) {
-                // Camera mode: consume the live page's stream so the detector
-                // sees a complete gesture (the pager still intercepts swipes via
-                // onInterceptTouchEvent, delivering ACTION_CANCEL to us).
-                return@setOnTouchListener scene == null
-            }
+            if (!isEditorOpen) return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     bypassHoldX = event.x
@@ -2155,21 +2152,43 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Clean single tap on the live viewfinder: pop the amber reticle and ask
-     * Camera2 for one-shot AF/AE metering at that point. Suppressed while the
-     * ORIGINAL bypass is held, mid divider-scrub, or off page 0 in the editor.
+     * Clean single tap landing inside the live viewfinder page: pop the amber
+     * reticle and ask Camera2 for one-shot AF/AE metering at that point. The
+     * detector sees the whole window stream, so hit-filtering happens here:
+     * only taps over the live page (and off the editor chevrons) count.
+     * Suppressed mid bypass-hold release, divider scrub, pinch, and off page 0.
      */
     private fun requestViewfinderFocus(event: MotionEvent) {
+        if (gestureMultiPointer) return
         if (isEditorOpen && binding.previewPager.currentItem != 0) return
         if (beforeAfterBypass || splitDragging) return
         if (android.os.SystemClock.uptimeMillis() - lastBypassExitMs < 400L) return
         val page = carouselPages[0] ?: return
-        val w = page.width
-        val h = page.height
-        if (w <= 0 || h <= 0) return
-        cameraController.focusAt(event.x / w, event.y / h)
-        focusReticle?.showAt(event.x, event.y)
+        if (page.width == 0 || page.height == 0) return
+        val pageLoc = IntArray(2)
+        page.getLocationOnScreen(pageLoc)
+        val x = event.rawX - pageLoc[0]
+        val y = event.rawY - pageLoc[1]
+        if (x < 0f || y < 0f || x >= page.width || y >= page.height) return
+        if (isEditorOpen &&
+            (isTapOnVisible(binding.btnPagerPrev, event.rawX, event.rawY) ||
+                isTapOnVisible(binding.btnPagerNext, event.rawX, event.rawY))
+        ) {
+            return
+        }
+        cameraController.focusAt(x / page.width, y / page.height)
+        focusReticle?.showAt(x, y)
         page.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        showStatusPill("Focus: ${"%d%%".format((x / page.width * 100).toInt())}, ${"%d%%".format((y / page.height * 100).toInt())}")
+    }
+
+    /** True when a (visible) view's on-screen rect contains the raw point. */
+    private fun isTapOnVisible(view: View, rawX: Float, rawY: Float): Boolean {
+        if (view.visibility != View.VISIBLE || view.width == 0) return false
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        return rawX >= loc[0] && rawX <= loc[0] + view.width &&
+            rawY >= loc[1] && rawY <= loc[1] + view.height
     }
 
     /** Newest phosLit capture as the shutter-row thumbnail; IO-thread loaded. */
@@ -2339,7 +2358,13 @@ class MainActivity : AppCompatActivity() {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
                 pinchAccumZoom = cameraController.currentZoomRatio
         }
+        if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) gestureMultiPointer = true
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) gestureMultiPointer = false
         zoomScaleDetector.onTouchEvent(event)
+        // Viewfinder tap-to-focus observes the full stream at the window level:
+        // the live page sits inside ViewPager2's RecyclerView, which is free to
+        // intercept/consume the gesture before the page view ever sees it.
+        focusGestureDetector.onTouchEvent(event)
         return super.dispatchTouchEvent(event)
     }
 
