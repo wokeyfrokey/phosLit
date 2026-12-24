@@ -120,7 +120,8 @@ class OffscreenFilmBaker {
         lastError = null
         return try {
             if (!ensureCurrent()) {
-                lastError = "EGL pbuffer context init failed"
+                // ensureCurrent already recorded the exact failing EGL step + error code.
+                if (lastError == null) lastError = "EGL pbuffer context init failed"
                 return null
             }
             val effectiveDegrees =
@@ -145,34 +146,38 @@ class OffscreenFilmBaker {
     fun release() {
         if (eglDisplay != EGL14.EGL_NO_DISPLAY && initialized) {
             runCatching { deletePersistentGl() }
-            EGL14.eglMakeCurrent(
-                eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
-            )
-            if (eglPbuffer != EGL14.EGL_NO_SURFACE) {
-                EGL14.eglDestroySurface(eglDisplay, eglPbuffer)
-                eglPbuffer = EGL14.EGL_NO_SURFACE
-            }
-            if (eglContext != EGL14.EGL_NO_CONTEXT) {
-                EGL14.eglDestroyContext(eglDisplay, eglContext)
-                eglContext = EGL14.EGL_NO_CONTEXT
-            }
-            EGL14.eglTerminate(eglDisplay)
         }
-        eglDisplay = EGL14.EGL_NO_DISPLAY
-        eglConfig = null
-        initialized = false
+        teardownEgl()
     }
 
     // ---------------- EGL bootstrap ----------------
 
     private fun ensureCurrent(): Boolean {
-        if (!initialized) {
-            eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-            if (eglDisplay == EGL14.EGL_NO_DISPLAY) return false
-            val version = IntArray(2)
-            if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) return false
+        if (!initialized) return initEgl()
+        // Same dedicated ioExecutor thread keeps the context current; re-bind defensively.
+        if (EGL14.eglGetCurrentContext() == eglContext) return true
+        if (EGL14.eglMakeCurrent(eglDisplay, eglPbuffer, eglPbuffer, eglContext)) return true
+        // Poisoned state after a thread switch: tear everything down so the next
+        // shutter press retries a clean init instead of staying stuck.
+        return failEgl("eglMakeCurrent re-bind failed (${eglError()})")
+    }
 
-            val attribs = intArrayOf(
+    private fun initEgl(): Boolean {
+        eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        if (eglDisplay == EGL14.EGL_NO_DISPLAY) {
+            return failEgl("eglGetDisplay failed (${eglError()})")
+        }
+        val version = IntArray(2)
+        if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) {
+            eglDisplay = EGL14.EGL_NO_DISPLAY
+            return failEgl("eglInitialize failed (${eglError()})")
+        }
+
+        // Driver-resilient config ladder: strict ES3 RGBA8 first, then ES2 RGBA8,
+        // then ES2 RGB8 (alpha dropped). Adreno/Mali differ on which they expose
+        // for EGL_PBUFFER_BIT, so numConfigs == 0 at one rung is not fatal.
+        val ladders = listOf(
+            true to intArrayOf(
                 EGL14.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
                 EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
                 EGL14.EGL_RED_SIZE, 8,
@@ -180,40 +185,132 @@ class OffscreenFilmBaker {
                 EGL14.EGL_BLUE_SIZE, 8,
                 EGL14.EGL_ALPHA_SIZE, 8,
                 EGL10.EGL_NONE
+            ),
+            false to intArrayOf(
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8,
+                EGL10.EGL_NONE
+            ),
+            false to intArrayOf(
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL10.EGL_NONE
             )
-            val configs = arrayOfNulls<EGLConfig>(1)
-            val numConfigs = IntArray(1)
-            if (!EGL14.eglChooseConfig(eglDisplay, attribs, 0, configs, 0, 1, numConfigs, 0) ||
-                numConfigs[0] == 0
-            ) {
-                EGL14.eglTerminate(eglDisplay)
-                eglDisplay = EGL14.EGL_NO_DISPLAY
-                return false
+        )
+        val configs = arrayOfNulls<EGLConfig>(10)
+        val numConfigs = IntArray(1)
+        var picked: EGLConfig? = null
+        var preferEs3 = false
+        for ((rung, es3) in ladders.mapIndexed { i, pair -> i to pair.first }) {
+            val attribs = ladders[rung].second
+            val ok = EGL14.eglChooseConfig(
+                eglDisplay, attribs, 0, configs, 0, configs.size, numConfigs, 0
+            )
+            if (ok && numConfigs[0] > 0 && configs[0] != null) {
+                picked = configs[0]
+                preferEs3 = es3
+                break
             }
-            eglConfig = configs[0]
-
-            val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL10.EGL_NONE)
-            eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
-            if (eglContext == EGL14.EGL_NO_CONTEXT) return false
-
-            eglPbuffer = EGL14.eglCreatePbufferSurface(
-                eglDisplay, eglConfig, intArrayOf(1, 1, EGL10.EGL_NONE), 0
-            )
-            if (eglPbuffer == EGL14.EGL_NO_SURFACE) return false
-
-            if (!EGL14.eglMakeCurrent(eglDisplay, eglPbuffer, eglPbuffer, eglContext)) return false
-
-            maxTextureSize = IntArray(1).also { GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, it, 0) }[0]
-                .coerceAtMost(DEFAULT_MAX_DIMENSION)
-                .let { if (it >= 1024) it else DEFAULT_MAX_DIMENSION }
-
-            setupPersistentGl()
-            initialized = true
-            return true
+            // Clear sticky error before probing the next rung.
+            EGL14.eglGetError()
         }
-        // Same dedicated ioExecutor thread keeps the context current; re-bind defensively.
-        return EGL14.eglGetCurrentContext() == eglContext ||
-            EGL14.eglMakeCurrent(eglDisplay, eglPbuffer, eglPbuffer, eglContext)
+        if (picked == null) {
+            return failEgl("eglChooseConfig found no pbuffer config, all 3 rungs (${eglError()})")
+        }
+        eglConfig = picked
+
+        val clientVersion = if (preferEs3) 3 else 2
+        val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, clientVersion, EGL10.EGL_NONE)
+        eglContext = EGL14.eglCreateContext(eglDisplay, picked, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+        if (eglContext == EGL14.EGL_NO_CONTEXT) {
+            return failEgl("eglCreateContext(ES$clientVersion) failed (${eglError()})")
+        }
+
+        // Proper token/value attribute pairs — bare ints here once made Adreno 750
+        // return EGL_BAD_ATTRIBUTE and silently kill every film bake.
+        eglPbuffer = EGL14.eglCreatePbufferSurface(
+            eglDisplay,
+            picked,
+            intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL10.EGL_NONE),
+            0
+        )
+        if (eglPbuffer == EGL14.EGL_NO_SURFACE) {
+            return failEgl("eglCreatePbufferSurface(1x1) failed (${eglError()})")
+        }
+
+        if (!EGL14.eglMakeCurrent(eglDisplay, eglPbuffer, eglPbuffer, eglContext)) {
+            return failEgl("eglMakeCurrent failed (${eglError()})")
+        }
+
+        maxTextureSize = IntArray(1).also { GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, it, 0) }[0]
+            .coerceAtMost(DEFAULT_MAX_DIMENSION)
+            .let { if (it >= 1024) it else DEFAULT_MAX_DIMENSION }
+
+        try {
+            setupPersistentGl()
+        } catch (e: Exception) {
+            return failEgl("GL object setup threw: ${e.message}")
+        }
+        initialized = true
+        Log.i(TAG, "Baker EGL context ready (ES$clientVersion, maxTex=$maxTextureSize)")
+        return true
+    }
+
+    /** Records the failing EGL step + decoded error and fully tears down partial
+     *  state, so a subsequent shutter press always starts from a clean slate. */
+    private fun failEgl(message: String): Boolean {
+        Log.e(TAG, message)
+        lastError = message
+        teardownEgl()
+        return false
+    }
+
+    private fun teardownEgl() {
+        if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+            EGL14.eglMakeCurrent(
+                eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
+            )
+            if (eglPbuffer != EGL14.EGL_NO_SURFACE) {
+                EGL14.eglDestroySurface(eglDisplay, eglPbuffer)
+            }
+            if (eglContext != EGL14.EGL_NO_CONTEXT) {
+                EGL14.eglDestroyContext(eglDisplay, eglContext)
+            }
+            EGL14.eglTerminate(eglDisplay)
+        }
+        eglDisplay = EGL14.EGL_NO_DISPLAY
+        eglContext = EGL14.EGL_NO_CONTEXT
+        eglPbuffer = EGL14.EGL_NO_SURFACE
+        eglConfig = null
+        initialized = false
+    }
+
+    /** Last EGL error as `0xNNNN NAME`, so toasts pinpoint the failing driver call. */
+    private fun eglError(): String {
+        val code = EGL14.eglGetError()
+        val name = when (code) {
+            EGL14.EGL_SUCCESS -> "SUCCESS"
+            EGL14.EGL_NOT_INITIALIZED -> "NOT_INITIALIZED"
+            EGL14.EGL_BAD_ACCESS -> "BAD_ACCESS"
+            EGL14.EGL_BAD_ALLOC -> "BAD_ALLOC"
+            EGL14.EGL_BAD_ATTRIBUTE -> "BAD_ATTRIBUTE"
+            EGL14.EGL_BAD_CONFIG -> "BAD_CONFIG"
+            EGL14.EGL_BAD_CONTEXT -> "BAD_CONTEXT"
+            EGL14.EGL_BAD_CURRENT_SURFACE -> "BAD_CURRENT_SURFACE"
+            EGL14.EGL_BAD_DISPLAY -> "BAD_DISPLAY"
+            EGL14.EGL_BAD_MATCH -> "BAD_MATCH"
+            EGL14.EGL_BAD_PARAMETER -> "BAD_PARAMETER"
+            EGL14.EGL_BAD_SURFACE -> "BAD_SURFACE"
+            else -> "UNKNOWN"
+        }
+        return "0x%04X $name".format(code)
     }
 
     private fun setupPersistentGl() {
