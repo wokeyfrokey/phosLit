@@ -96,6 +96,7 @@ class OffscreenFilmBaker {
     private var compositeRolloffLoc = -1
     private var compositeColorGrainLoc = -1
     private var compositeLightLeakLoc = -1
+    private var compositeBlackFloorLoc = -1
 
     /**
      * Bakes [jpegBytes] through the film pipeline and returns JPEG (quality 95)
@@ -282,6 +283,7 @@ class OffscreenFilmBaker {
         compositeRolloffLoc = GLES30.glGetUniformLocation(compositeProgram, "uHighlightRolloff")
         compositeColorGrainLoc = GLES30.glGetUniformLocation(compositeProgram, "uColorGrain")
         compositeLightLeakLoc = GLES30.glGetUniformLocation(compositeProgram, "uLightLeak")
+        compositeBlackFloorLoc = GLES30.glGetUniformLocation(compositeProgram, "uBlackFloor")
 
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
@@ -423,6 +425,7 @@ class OffscreenFilmBaker {
                 GLES30.glUniform1f(compositeRolloffLoc, look.highlightRolloff.coerceIn(0f, 1f))
                 GLES30.glUniform1f(compositeColorGrainLoc, look.colorGrain.coerceIn(0f, 1f))
                 GLES30.glUniform1f(compositeLightLeakLoc, look.lightLeak.coerceIn(0f, 1f))
+                GLES30.glUniform1f(compositeBlackFloorLoc, look.blackFloor.coerceIn(0f, 1f))
 
                 GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
                 GLES30.glBindVertexArray(0)

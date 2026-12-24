@@ -1011,7 +1011,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:fadeScrollbars="false"
-                android:maxHeight="248dp"
+                android:maxHeight="278dp"
                 android:scrollbars="none"
                 android:visibility="gone">
 
@@ -1395,6 +1395,54 @@
 
                     <TextView
                         android:id="@+id/tvLightLeakValue"
+                        android:layout_width="46dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="0"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="9sp" />
+
+                </LinearLayout>
+
+                <!-- Print Black Floor -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="30dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/labelBlackFloor"
+                        android:layout_width="52dp"
+                        android:layout_height="match_parent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text="BLK FL"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderBlackFloor"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:stepSize="1"
+                        android:value="0"
+                        android:valueFrom="0"
+                        android:valueTo="100"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/phos_accent_amber"
+                        app:thumbRadius="7dp"
+                        app:trackColorActive="@color/phos_accent_amber"
+                        app:trackColorInactive="@color/phos_card_border"
+                        app:trackHeight="3dp" />
+
+                    <TextView
+                        android:id="@+id/tvBlackFloorValue"
                         android:layout_width="46dp"
                         android:layout_height="wrap_content"
                         android:fontFamily="monospace"

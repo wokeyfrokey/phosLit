@@ -86,6 +86,7 @@ class LutRenderer(
     private var compositeRolloffLoc = -1
     private var compositeColorGrainLoc = -1
     private var compositeLightLeakLoc = -1
+    private var compositeBlackFloorLoc = -1
 
     // Sensor preview buffer dimensions (for uTexelSize in the micro-softness tap).
     @Volatile
@@ -240,6 +241,7 @@ class LutRenderer(
         GLES30.glUniform1f(compositeRolloffLoc, look.highlightRolloff.coerceIn(0f, 1f))
         GLES30.glUniform1f(compositeColorGrainLoc, look.colorGrain.coerceIn(0f, 1f))
         GLES30.glUniform1f(compositeLightLeakLoc, look.lightLeak.coerceIn(0f, 1f))
+        GLES30.glUniform1f(compositeBlackFloorLoc, look.blackFloor.coerceIn(0f, 1f))
 
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
         GLES30.glBindVertexArray(0)
@@ -329,6 +331,7 @@ class LutRenderer(
         compositeRolloffLoc = GLES30.glGetUniformLocation(compositeProgram, "uHighlightRolloff")
         compositeColorGrainLoc = GLES30.glGetUniformLocation(compositeProgram, "uColorGrain")
         compositeLightLeakLoc = GLES30.glGetUniformLocation(compositeProgram, "uLightLeak")
+        compositeBlackFloorLoc = GLES30.glGetUniformLocation(compositeProgram, "uBlackFloor")
     }
 
     private fun setupCameraTexture() {
@@ -650,6 +653,7 @@ uniform float uLensSoftness;
 uniform float uHighlightRolloff;
 uniform float uColorGrain;
 uniform float uLightLeak;
+uniform float uBlackFloor;
 
 out vec4 fragColor;
 
@@ -704,19 +708,24 @@ void main() {
         baseColor = clamp(baseColor, 0.0, 1.0);
     }
 
-    // --- 3b) Filmic highlight shoulder: soft-knee log compression of the upper
+    // --- 3b) Filmic highlight shoulder: concave rational compression of the upper
     //         luma band (>0.65) AFTER glow, BEFORE the LUT, so lamps and white
     //         surfaces roll off into creamy textured film highlights instead of
-    //         clipping into flat digital white blocks. Tinted faintly warm: print
-    //         emulsion whites are never neutral.
+    //         clipping into flat digital white blocks. Endpoint-preserving: pure
+    //         white still prints white, the SLOPE around it is what softens.
+    //         Tinted faintly warm: print emulsion whites are never neutral.
     if (uHighlightRolloff > 0.001) {
         float shoulderLuma = dot(baseColor, vec3(0.2126, 0.7152, 0.0722));
         if (shoulderLuma > 0.65) {
             float t = (shoulderLuma - 0.65) / 0.35;
-            float compressed = t / (1.0 + uHighlightRolloff * 2.1 * t);
-            float targetLuma = 0.65 + 0.35 * compressed;
+            float a = uHighlightRolloff * 1.9;
+            float cT = t / (1.0 + a * t);
+            float c1 = 1.0 / (1.0 + a);
+            float hRaw = cT / c1;
+            float h = t + (hRaw - t) * smoothstep(0.0, 0.40, t);
+            float targetLuma = 0.65 + 0.35 * h;
             baseColor *= targetLuma / max(shoulderLuma, 1e-4);
-            baseColor += vec3(0.014, 0.006, 0.0) * compressed * uHighlightRolloff;
+            baseColor += vec3(0.014, 0.006, 0.0) * h * uHighlightRolloff;
             baseColor = clamp(baseColor, 0.0, 1.0);
         }
     }
@@ -767,6 +776,15 @@ void main() {
         float leakMask = pow(max(1.0 - length(leakD) / 0.95, 0.0), 2.3);
         float breath = max(0.72 + 0.28 * sin(uTime * 0.55), 0.0);
         color += vec3(0.34, 0.12, 0.03) * leakMask * uLightLeak * 0.85 * breath;
+    }
+
+    // --- 5d) Print black floor: toe-only lift below ~0.30 luma with a faint warm
+    //         fog. Photobook/matte prints never hit clinical #000 but keep their
+    //         mid-dark contrast, unlike a global fade lift that greys everything.
+    if (uBlackFloor > 0.001) {
+        float floorLuma = dot(clamp(color, 0.0, 1.0), vec3(0.2126, 0.7152, 0.0722));
+        float toe = 1.0 - smoothstep(0.0, 0.30, floorLuma);
+        color += vec3(1.0, 0.985, 0.965) * (uBlackFloor * 0.13 * toe * toe);
     }
 
     if (uFade > 0.001) {

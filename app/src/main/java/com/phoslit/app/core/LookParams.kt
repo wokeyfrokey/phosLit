@@ -30,6 +30,8 @@ import java.nio.FloatBuffer
  *  colorGrain        0..1    (per-channel RGB dye-cloud speckle, C-41 scanned-negative feel)
  *  lightLeak         0..1    (asymmetric warm amber edge leak; breathes in preview,
  *                             seeded per-shot in the offscreen baker)
+ *  blackFloor        0..1    (print black-point toe lift only below ~0.30 luma;
+ *                             matte/photobook blacks WITHOUT greying mid-darks)
  */
 data class LookParams(
     val lutFileName: String? = null,
@@ -50,7 +52,8 @@ data class LookParams(
     val lensSoftness: Float = 0.0f,
     val highlightRolloff: Float = 0.0f,
     val colorGrain: Float = 0.0f,
-    val lightLeak: Float = 0.0f
+    val lightLeak: Float = 0.0f,
+    val blackFloor: Float = 0.0f
 ) {
     /** Hard clamp of every field to its documented safe range before it reaches the GPU or disk. */
     fun clamped(): LookParams = copy(
@@ -71,7 +74,8 @@ data class LookParams(
         lensSoftness = lensSoftness.coerceIn(0f, 1f),
         highlightRolloff = highlightRolloff.coerceIn(0f, 1f),
         colorGrain = colorGrain.coerceIn(0f, 1f),
-        lightLeak = lightLeak.coerceIn(0f, 1f)
+        lightLeak = lightLeak.coerceIn(0f, 1f),
+        blackFloor = blackFloor.coerceIn(0f, 1f)
     )
 
     companion object {

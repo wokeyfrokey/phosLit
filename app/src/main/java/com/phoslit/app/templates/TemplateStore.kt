@@ -45,7 +45,8 @@ data class FilmTemplate(
     val lensSoftness: Float = 0.0f,
     val highlightRolloff: Float = 0.0f,
     val colorGrain: Float = 0.0f,
-    val lightLeak: Float = 0.0f
+    val lightLeak: Float = 0.0f,
+    val blackFloor: Float = 0.0f
 ) {
     fun toLookParams(): LookParams = LookParams(
         lutFileName = lutFileName,
@@ -66,7 +67,8 @@ data class FilmTemplate(
         lensSoftness = lensSoftness,
         highlightRolloff = highlightRolloff,
         colorGrain = colorGrain,
-        lightLeak = lightLeak
+        lightLeak = lightLeak,
+        blackFloor = blackFloor
     ).clamped()
 }
 
@@ -117,7 +119,8 @@ class TemplateStore(context: Context) {
                         lensSoftness = obj.optDouble("lensSoftness", 0.0).toFloat().coerceIn(0f, 1f),
                         highlightRolloff = obj.optDouble("highlightRolloff", 0.0).toFloat().coerceIn(0f, 1f),
                         colorGrain = obj.optDouble("colorGrain", 0.0).toFloat().coerceIn(0f, 1f),
-                        lightLeak = obj.optDouble("lightLeak", 0.0).toFloat().coerceIn(0f, 1f)
+                        lightLeak = obj.optDouble("lightLeak", 0.0).toFloat().coerceIn(0f, 1f),
+                        blackFloor = obj.optDouble("blackFloor", 0.0).toFloat().coerceIn(0f, 1f)
                     )
                 )
             }
@@ -202,6 +205,7 @@ class TemplateStore(context: Context) {
                     put("highlightRolloff", t.highlightRolloff.toDouble())
                     put("colorGrain", t.colorGrain.toDouble())
                     put("lightLeak", t.lightLeak.toDouble())
+                    put("blackFloor", t.blackFloor.toDouble())
                 }
             )
         }
@@ -267,7 +271,13 @@ class TemplateStore(context: Context) {
         return if (file.isFile) file.readBytes() else null
     }
 
-    private fun defaultTemplates(): MutableList<FilmTemplate> = mutableListOf(
+    /**
+     * Shipped built-in preset recipes as pure data (no Android dependencies),
+     * exposed to JVM unit tests for black-floor / highlight / separation audits
+     * of every look the app seeds.
+     */
+    internal object BuiltinPresets {
+        fun all(): MutableList<FilmTemplate> = mutableListOf(
         FilmTemplate(
             id = "preset_8mm_home_reel",
             name = "8mm Home Reel",
@@ -285,7 +295,8 @@ class TemplateStore(context: Context) {
             lensSoftness = 0.45f,
             highlightRolloff = 0.60f,
             colorGrain = 0.60f,
-            lightLeak = 0.30f
+            lightLeak = 0.40f,
+            blackFloor = 0.12f
         ),
         FilmTemplate(
             id = "preset_instant_matte",
@@ -300,11 +311,13 @@ class TemplateStore(context: Context) {
             contrast = 0.88f,
             shadows = 0.15f,
             bloom = 0.20f,
-            fade = 0.45f,
+            fade = 0.18f,
             lensSoftness = 0.40f,
             highlightRolloff = 0.65f,
             colorGrain = 0.45f,
-            lightLeak = 0.20f
+            lightLeak = 0.20f,
+            // The matte stock's signature: a real toe lift, not a global grey wash.
+            blackFloor = 0.45f
         ),
         FilmTemplate(
             id = "preset_sunlit_400",
@@ -327,12 +340,22 @@ class TemplateStore(context: Context) {
             accentHex = "#BF5AF2",
             lutFileName = null,
             intensity = 1.0f,
-            grain = 0.20f,
-            halation = 0.30f,
-            vignette = 0.22f,
-            warmth = -0.22f,
-            bloom = 0.30f,
-            grainSize = 1.4f
+            // Signature: night-interior push film — deep cold cast, big glowing
+            // point sources with creamy shoulders, coarse grain. No LUT, pure grade.
+            grain = 0.30f,
+            grainSize = 1.7f,
+            halation = 0.45f,
+            bloom = 0.45f,
+            vignette = 0.30f,
+            contrast = 1.20f,
+            shadows = -0.18f,
+            highlights = 0.12f,
+            warmth = -0.42f,
+            chromaAberration = 0.40f,
+            lensSoftness = 0.30f,
+            highlightRolloff = 0.75f,
+            colorGrain = 0.25f,
+            blackFloor = 0.18f
         ),
 
         // ---- Six curated cinematic color-and-optics moods (procedural builtin: LUTs) ----
@@ -347,7 +370,11 @@ class TemplateStore(context: Context) {
             grainSize = 1.0f,
             halation = 0.18f,
             vignette = 0.22f,
-            contrast = 1.06f
+            contrast = 1.06f,
+            lensSoftness = 0.20f,
+            highlightRolloff = 0.35f,
+            colorGrain = 0.25f,
+            blackFloor = 0.06f
         ),
         FilmTemplate(
             id = "preset_neon_fluor",
@@ -361,7 +388,11 @@ class TemplateStore(context: Context) {
             halation = 0.48f,
             bloom = 0.40f,
             vignette = 0.28f,
-            contrast = 1.10f
+            contrast = 1.10f,
+            // Signature: hard shoulder (bleach bypass never rolls off softly) and a
+            // crushed floor, so no blackFloor here.
+            highlightRolloff = 0.10f,
+            colorGrain = 0.30f
         ),
         FilmTemplate(
             id = "preset_cobalt_98",
@@ -375,7 +406,10 @@ class TemplateStore(context: Context) {
             halation = 0.0f,
             chromaAberration = 0.15f,
             vignette = 0.18f,
-            contrast = 1.12f
+            contrast = 1.12f,
+            lensSoftness = 0.10f,
+            highlightRolloff = 0.15f,
+            colorGrain = 0.20f
         ),
         FilmTemplate(
             id = "preset_overpass_bleach",
@@ -387,10 +421,14 @@ class TemplateStore(context: Context) {
             grain = 0.18f,
             grainSize = 1.5f,
             halation = 0.0f,
-            fade = 0.30f,
+            fade = 0.10f,
+            blackFloor = 0.25f,
             bloom = 0.20f,
             vignette = 0.22f,
-            contrast = 1.15f
+            contrast = 1.15f,
+            // Bleach bypass: hard shoulder, milky toe from the dedicated floor.
+            highlightRolloff = 0.10f,
+            colorGrain = 0.35f
         ),
         FilmTemplate(
             id = "preset_rust_coast",
@@ -410,7 +448,8 @@ class TemplateStore(context: Context) {
             lensSoftness = 0.25f,
             highlightRolloff = 0.45f,
             colorGrain = 0.40f,
-            lightLeak = 0.10f
+            lightLeak = 0.10f,
+            blackFloor = 0.12f
         ),
         FilmTemplate(
             id = "preset_seaside_air",
@@ -425,7 +464,10 @@ class TemplateStore(context: Context) {
             bloom = 0.18f,
             vignette = 0.10f,
             exposureEv = 0.15f,
-            shadows = 0.18f
+            shadows = 0.18f,
+            lensSoftness = 0.15f,
+            highlightRolloff = 0.20f,
+            blackFloor = 0.20f
         ),
         FilmTemplate(
             id = "preset_matinee_35",
@@ -438,7 +480,8 @@ class TemplateStore(context: Context) {
             grainSize = 1.15f,
             halation = 0.20f,
             bloom = 0.24f,
-            fade = 0.18f,
+            fade = 0.08f,
+            blackFloor = 0.25f,
             vignette = 0.20f,
             contrast = 1.04f,
             highlights = -0.15f,
@@ -456,23 +499,30 @@ class TemplateStore(context: Context) {
             accentHex = "#E09F5A",
             lutFileName = "builtin:shoebox_94",
             intensity = 1.0f,
-            grain = 0.17f,
-            grainSize = 1.35f,
-            halation = 0.18f,
-            bloom = 0.22f,
-            chromaAberration = 0.28f,
+            // Signature: expired drug-store prints — flash-bright warm cast, coarse
+            // speckled grain, heavy glow around lamps. Deliberately far from Matinee 35.
+            grain = 0.28f,
+            grainSize = 1.9f,
+            halation = 0.36f,
+            bloom = 0.32f,
+            chromaAberration = 0.42f,
+            exposureEv = 0.10f,
             fade = 0.14f,
-            vignette = 0.28f,
+            blackFloor = 0.10f,
+            vignette = 0.34f,
             contrast = 1.07f,
             highlights = -0.18f,
             shadows = 0.06f,
-            warmth = 0.14f,
+            warmth = 0.34f,
             lensSoftness = 0.40f,
             highlightRolloff = 0.60f,
-            colorGrain = 0.50f,
-            lightLeak = 0.18f
+            colorGrain = 0.66f,
+            lightLeak = 0.30f
         )
     )
+    }
+
+    private fun defaultTemplates(): MutableList<FilmTemplate> = BuiltinPresets.all()
 
     companion object {
         private const val PREFS_NAME = "phoslit_templates"
@@ -480,6 +530,8 @@ class TemplateStore(context: Context) {
         // v3: re-runs the one-time append so migrated installs receive Shoebox 94
         // (still only appends missing default ids; user presets are never touched).
         private const val KEY_BUILTIN_PACK_MIGRATED = "builtin_pack_migrated_v3"
-        private const val KEY_BUILTIN_RECIPES_REFRESHED = "builtin_recipes_refresh_v4"
+        // v5: rewrites curated presets with the print black-floor split and the
+        // distinctness retune (user-created preset ids are still never touched).
+        private const val KEY_BUILTIN_RECIPES_REFRESHED = "builtin_recipes_refresh_v5"
     }
 }

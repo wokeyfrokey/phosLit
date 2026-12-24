@@ -463,6 +463,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.sliderBlackFloor.addOnChangeListener { _, value, _ ->
+            binding.tvBlackFloorValue.text = value.roundToInt().toString()
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(blackFloor = value / 100f) }
+            }
+        }
+
         binding.labelBloom.setOnClickListener { binding.sliderBloom.value = 0f }
         binding.labelChroma.setOnClickListener { binding.sliderChroma.value = 0f }
         binding.labelGrainSize.setOnClickListener { binding.sliderGrainSize.value = 100f }
@@ -471,6 +478,7 @@ class MainActivity : AppCompatActivity() {
         binding.labelRolloff.setOnClickListener { binding.sliderRolloff.value = 0f }
         binding.labelColorGrain.setOnClickListener { binding.sliderColorGrain.value = 0f }
         binding.labelLightLeak.setOnClickListener { binding.sliderLightLeak.value = 0f }
+        binding.labelBlackFloor.setOnClickListener { binding.sliderBlackFloor.value = 0f }
 
         setupHardwareExposureControls()
     }
@@ -691,6 +699,7 @@ class MainActivity : AppCompatActivity() {
         binding.sliderRolloff.value = (template.highlightRolloff * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
         binding.sliderColorGrain.value = (template.colorGrain * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
         binding.sliderLightLeak.value = (template.lightLeak * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
+        binding.sliderBlackFloor.value = (template.blackFloor * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
         binding.tvBloomValue.text = binding.sliderBloom.value.roundToInt().toString()
         binding.tvChromaValue.text = binding.sliderChroma.value.roundToInt().toString()
         binding.tvGrainSizeValue.text = String.format(Locale.US, "%.1fx", binding.sliderGrainSize.value / 100f)
@@ -699,6 +708,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvRolloffValue.text = binding.sliderRolloff.value.roundToInt().toString()
         binding.tvColorGrainValue.text = binding.sliderColorGrain.value.roundToInt().toString()
         binding.tvLightLeakValue.text = binding.sliderLightLeak.value.roundToInt().toString()
+        binding.tvBlackFloorValue.text = binding.sliderBlackFloor.value.roundToInt().toString()
         isUpdatingSlidersProgrammatically = false
 
         // Reset to the TONE tab each time the editor opens.
@@ -731,7 +741,8 @@ class MainActivity : AppCompatActivity() {
             lensSoftness = source.lensSoftness,
             highlightRolloff = source.highlightRolloff,
             colorGrain = source.colorGrain,
-            lightLeak = source.lightLeak
+            lightLeak = source.lightLeak,
+            blackFloor = source.blackFloor
         )
         templates = templateStore.upsertTemplate(copy)
         draftTemplate = copy

@@ -162,6 +162,7 @@ class AndroidRawEncoder(
                             put("highlightRolloff", look.highlightRolloff.toDouble())
                             put("colorGrain", look.colorGrain.toDouble())
                             put("lightLeak", look.lightLeak.toDouble())
+                            put("blackFloor", look.blackFloor.toDouble())
                         }
                     )
                 } else {

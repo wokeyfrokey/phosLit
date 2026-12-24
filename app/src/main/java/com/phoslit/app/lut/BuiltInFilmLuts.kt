@@ -102,13 +102,13 @@ object BuiltInFilmLuts {
             val l = luma(r, g, b)
             val lowW = 1f - smooth(0.05f, 0.38f, l)
             val hiW = smooth(0.58f, 0.95f, l)
-            // Cool slate-teal shadows.
-            r -= 0.020f * lowW; g += 0.025f * lowW; b += 0.040f * lowW
+            // Cool slate-teal shadows — pushed: neutrals must read blue-green, not grey.
+            r -= 0.034f * lowW; g += 0.038f * lowW; b += 0.062f * lowW
             // Deepen existing greens into rich emerald-pine.
             val greenDom = smooth(0.02f, 0.12f, g - maxOf(r, b))
-            g += 0.050f * greenDom; r -= 0.020f * greenDom
-            // Warm cream nudges in the highlights.
-            r += 0.030f * hiW; g += 0.020f * hiW; b -= 0.030f * hiW
+            g += 0.060f * greenDom; r -= 0.026f * greenDom
+            // Warm cream nudges in the highlights (contrast against the teal toe).
+            r += 0.046f * hiW; g += 0.030f * hiW; b -= 0.048f * hiW
             // Gentle cinematic contrast.
             c[0] = sCurve(r, 0.08f); c[1] = sCurve(g, 0.08f); c[2] = sCurve(b, 0.08f)
         },
@@ -121,12 +121,13 @@ object BuiltInFilmLuts {
             val midW = smooth(0.10f, 0.45f, l) * (1f - smooth(0.60f, 0.95f, l))
             val lowW = 1f - smooth(0.03f, 0.25f, l)
             val hiW = smooth(0.55f, 0.92f, l)
-            // Moody fluorescent chartreuse in the mids.
-            g += 0.070f * midW; r += 0.020f * midW; b -= 0.050f * midW
+            // Moody fluorescent chartreuse in the mids — the stock's whole identity,
+            // pushed hard enough that grey walls turn sickly-green under tube light.
+            g += 0.105f * midW; r += 0.035f * midW; b -= 0.080f * midW
             // Crush deep shadows with a dark teal-green floor.
-            r = r * (1f - 0.15f * lowW) + 0.010f * lowW
-            g = g * (1f - 0.12f * lowW) + 0.022f * lowW
-            b = b * (1f - 0.12f * lowW) + 0.018f * lowW
+            r = r * (1f - 0.26f * lowW) + 0.008f * lowW
+            g = g * (1f - 0.16f * lowW) + 0.030f * lowW
+            b = b * (1f - 0.20f * lowW) + 0.014f * lowW
             // Preserve warm amber skin / flame highlights and cut through green
             // so deep reds stay vivid.
             val redDom = smooth(0.03f, 0.22f, r - maxOf(g, b))
