@@ -41,7 +41,11 @@ data class FilmTemplate(
     val bloom: Float = 0.0f,
     val chromaAberration: Float = 0.0f,
     val grainSize: Float = 1.0f,
-    val fade: Float = 0.0f
+    val fade: Float = 0.0f,
+    val lensSoftness: Float = 0.0f,
+    val highlightRolloff: Float = 0.0f,
+    val colorGrain: Float = 0.0f,
+    val lightLeak: Float = 0.0f
 ) {
     fun toLookParams(): LookParams = LookParams(
         lutFileName = lutFileName,
@@ -58,7 +62,11 @@ data class FilmTemplate(
         bloom = bloom,
         chromaAberration = chromaAberration,
         grainSize = grainSize,
-        fade = fade
+        fade = fade,
+        lensSoftness = lensSoftness,
+        highlightRolloff = highlightRolloff,
+        colorGrain = colorGrain,
+        lightLeak = lightLeak
     ).clamped()
 }
 
@@ -105,7 +113,11 @@ class TemplateStore(context: Context) {
                         bloom = obj.optDouble("bloom", 0.0).toFloat().coerceIn(0f, 1f),
                         chromaAberration = obj.optDouble("chromaAberration", 0.0).toFloat().coerceIn(0f, 1f),
                         grainSize = obj.optDouble("grainSize", 1.0).toFloat().coerceIn(0.5f, 2.5f),
-                        fade = obj.optDouble("fade", 0.0).toFloat().coerceIn(0f, 1f)
+                        fade = obj.optDouble("fade", 0.0).toFloat().coerceIn(0f, 1f),
+                        lensSoftness = obj.optDouble("lensSoftness", 0.0).toFloat().coerceIn(0f, 1f),
+                        highlightRolloff = obj.optDouble("highlightRolloff", 0.0).toFloat().coerceIn(0f, 1f),
+                        colorGrain = obj.optDouble("colorGrain", 0.0).toFloat().coerceIn(0f, 1f),
+                        lightLeak = obj.optDouble("lightLeak", 0.0).toFloat().coerceIn(0f, 1f)
                     )
                 )
             }
@@ -114,7 +126,7 @@ class TemplateStore(context: Context) {
                 saveTemplates(defaults)
                 defaults
             } else {
-                mergeMissingBuiltinPresets(list)
+                refreshBuiltinRecipes(mergeMissingBuiltinPresets(list))
             }
         } catch (_: Exception) {
             val defaults = defaultTemplates()
@@ -136,6 +148,29 @@ class TemplateStore(context: Context) {
             saveTemplates(list)
         }
         prefs.edit().putBoolean(KEY_BUILTIN_PACK_MIGRATED, true).apply()
+        return list
+    }
+
+    /**
+     * One-time recipe refresh for existing installs: curated built-in presets get
+     * their tuned parameters (e.g. the vintage physics layer: lens softness,
+     * highlight rolloff, dye grain, light leak) re-applied from the shipped
+     * defaults. User-created presets are never touched; only ids present in
+     * defaultTemplates() are replaced. Runs once per refresh-version bump.
+     */
+    private fun refreshBuiltinRecipes(list: MutableList<FilmTemplate>): MutableList<FilmTemplate> {
+        if (prefs.getBoolean(KEY_BUILTIN_RECIPES_REFRESHED, false)) return list
+        val defaults = defaultTemplates().associateBy { it.id }
+        var changed = false
+        for (i in list.indices) {
+            val d = defaults[list[i].id] ?: continue // user preset: leave alone
+            if (list[i] != d) {
+                list[i] = d
+                changed = true
+            }
+        }
+        if (changed) saveTemplates(list)
+        prefs.edit().putBoolean(KEY_BUILTIN_RECIPES_REFRESHED, true).apply()
         return list
     }
 
@@ -163,6 +198,10 @@ class TemplateStore(context: Context) {
                     put("chromaAberration", t.chromaAberration.toDouble())
                     put("grainSize", t.grainSize.toDouble())
                     put("fade", t.fade.toDouble())
+                    put("lensSoftness", t.lensSoftness.toDouble())
+                    put("highlightRolloff", t.highlightRolloff.toDouble())
+                    put("colorGrain", t.colorGrain.toDouble())
+                    put("lightLeak", t.lightLeak.toDouble())
                 }
             )
         }
@@ -242,7 +281,11 @@ class TemplateStore(context: Context) {
             warmth = 0.18f,
             bloom = 0.15f,
             chromaAberration = 0.35f,
-            grainSize = 1.8f
+            grainSize = 1.8f,
+            lensSoftness = 0.45f,
+            highlightRolloff = 0.60f,
+            colorGrain = 0.60f,
+            lightLeak = 0.30f
         ),
         FilmTemplate(
             id = "preset_instant_matte",
@@ -257,7 +300,11 @@ class TemplateStore(context: Context) {
             contrast = 0.88f,
             shadows = 0.15f,
             bloom = 0.20f,
-            fade = 0.45f
+            fade = 0.45f,
+            lensSoftness = 0.40f,
+            highlightRolloff = 0.65f,
+            colorGrain = 0.45f,
+            lightLeak = 0.20f
         ),
         FilmTemplate(
             id = "preset_sunlit_400",
@@ -359,7 +406,11 @@ class TemplateStore(context: Context) {
             fade = 0.25f,
             chromaAberration = 0.20f,
             warmth = 0.12f,
-            vignette = 0.0f
+            vignette = 0.0f,
+            lensSoftness = 0.25f,
+            highlightRolloff = 0.45f,
+            colorGrain = 0.40f,
+            lightLeak = 0.10f
         ),
         FilmTemplate(
             id = "preset_seaside_air",
@@ -392,7 +443,11 @@ class TemplateStore(context: Context) {
             contrast = 1.04f,
             highlights = -0.15f,
             shadows = -0.08f,
-            warmth = 0.06f
+            warmth = 0.06f,
+            lensSoftness = 0.35f,
+            highlightRolloff = 0.55f,
+            colorGrain = 0.40f,
+            lightLeak = 0.15f
         ),
         FilmTemplate(
             id = "preset_shoebox_94",
@@ -411,7 +466,11 @@ class TemplateStore(context: Context) {
             contrast = 1.07f,
             highlights = -0.18f,
             shadows = 0.06f,
-            warmth = 0.14f
+            warmth = 0.14f,
+            lensSoftness = 0.40f,
+            highlightRolloff = 0.60f,
+            colorGrain = 0.50f,
+            lightLeak = 0.18f
         )
     )
 
@@ -421,5 +480,6 @@ class TemplateStore(context: Context) {
         // v3: re-runs the one-time append so migrated installs receive Shoebox 94
         // (still only appends missing default ids; user presets are never touched).
         private const val KEY_BUILTIN_PACK_MIGRATED = "builtin_pack_migrated_v3"
+        private const val KEY_BUILTIN_RECIPES_REFRESHED = "builtin_recipes_refresh_v4"
     }
 }

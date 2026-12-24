@@ -9,6 +9,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
@@ -46,7 +47,11 @@ data class RawLensInfo(
 class CameraController(
     private val context: Context,
     private val rawEncoder: RawEncoder,
-    private val onCaptureSaved: ((fileName: String, success: Boolean) -> Unit)? = null,
+    /**
+     * Reports each saved artifact. [detail] carries the human-readable failure
+     * reason (e.g. why an offscreen film bake aborted) so the UI is never silent.
+     */
+    private val onCaptureSaved: ((fileName: String, success: Boolean, detail: String?) -> Unit)? = null,
     private val onTelemetryUpdated: ((iso: Int?, exposureTimeNs: Long?) -> Unit)? = null
 ) {
 
@@ -559,8 +564,17 @@ class CameraController(
             val wantRaw = mode != CaptureMode.FILM_ONLY && reader != null
             val wantJpeg = mode != CaptureMode.RAW_ONLY && jpeg != null
             if (!wantRaw && !wantJpeg) {
-                onCaptureSaved?.invoke("", false)
+                val reason = when {
+                    mode == CaptureMode.FILM_ONLY -> "No JPEG surface on this lens; film capture unavailable"
+                    reader == null -> "No RAW ImageReader available"
+                    else -> "Capture surfaces unavailable"
+                }
+                Log.w(TAG, reason)
+                onCaptureSaved?.invoke("", false, reason)
                 return@post
+            }
+            if (mode != CaptureMode.RAW_ONLY && jpeg == null) {
+                Log.w(TAG, "Film bake requested but this lens has no in-session JPEG surface")
             }
             val jpegOrientation = computeJpegOrientation(chars, displayRotationDegrees)
 
@@ -612,12 +626,26 @@ class CameraController(
                                 )
                             }
                         }
+
+                        override fun onCaptureFailed(
+                            session: CameraCaptureSession,
+                            request: CaptureRequest,
+                            failure: CaptureFailure
+                        ) {
+                            val reason = "Capture failed reason=" + when (failure.reason) {
+                                CaptureFailure.REASON_ERROR -> "ERROR"
+                                CaptureFailure.REASON_FLUSHED -> "FLUSHED"
+                                else -> "0x${failure.reason}"
+                            }
+                            Log.e(TAG, "$reason (frame=${failure.frameNumber}, surfaces targets still capture)")
+                            onCaptureSaved?.invoke("", false, reason)
+                        }
                     },
                     bgHandler
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to issue still capture request", e)
-                onCaptureSaved?.invoke("", false)
+                onCaptureSaved?.invoke("", false, "Request rejected: ${e.message}")
             }
         }
     }
@@ -694,7 +722,11 @@ class CameraController(
                 } catch (e: Exception) {
                     Log.e(TAG, "Error baking film JPG for $baseName", e)
                 }
-                onCaptureSaved?.invoke("$baseName.jpg", success)
+                onCaptureSaved?.invoke(
+                    "$baseName.jpg",
+                    success,
+                    if (success) null else (filmBaker.lastError ?: "Unknown bake failure")
+                )
             }
         } catch (e: RejectedExecutionException) {
             Log.w(TAG, "ioExecutor already shut down; dropping film frame", e)
@@ -762,6 +794,7 @@ class CameraController(
             ioExecutor.execute {
                 val baseName = buildBaseName(timestamp)
                 var success = false
+                var detail: String? = null
                 try {
                     rawEncoder.encodeAndSave(
                         baseName = baseName,
@@ -774,9 +807,10 @@ class CameraController(
                     success = true
                 } catch (e: Exception) {
                     Log.e(TAG, "Error encoding RAW capture $baseName", e)
+                    detail = "DNG encode failed: ${e.message}"
                 } finally {
                     runCatching { image.close() }
-                    onCaptureSaved?.invoke("$baseName.dng", success)
+                    onCaptureSaved?.invoke("$baseName.dng", success, detail)
                 }
             }
         } catch (e: RejectedExecutionException) {

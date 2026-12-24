@@ -1006,12 +1006,19 @@
             </LinearLayout>
 
             <!-- ============ OPTICS TAB: optional film-emulation layer (neutral = untouched LUT path) ============ -->
-            <LinearLayout
+            <ScrollView
                 android:id="@+id/opticsTabGroup"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="vertical"
+                android:fadeScrollbars="false"
+                android:maxHeight="248dp"
+                android:scrollbars="none"
                 android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
 
                 <!-- Bloom -->
                 <LinearLayout
@@ -1100,6 +1107,102 @@
 
                     <TextView
                         android:id="@+id/tvChromaValue"
+                        android:layout_width="46dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="0"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="9sp" />
+
+                </LinearLayout>
+
+                <!-- Lens Softness -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="30dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/labelSoftness"
+                        android:layout_width="52dp"
+                        android:layout_height="match_parent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text="SOFT"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderSoftness"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:stepSize="1"
+                        android:value="0"
+                        android:valueFrom="0"
+                        android:valueTo="100"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/phos_accent_amber"
+                        app:thumbRadius="7dp"
+                        app:trackColorActive="@color/phos_accent_amber"
+                        app:trackColorInactive="@color/phos_card_border"
+                        app:trackHeight="3dp" />
+
+                    <TextView
+                        android:id="@+id/tvSoftnessValue"
+                        android:layout_width="46dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="0"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="9sp" />
+
+                </LinearLayout>
+
+                <!-- Highlight Rolloff -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="30dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/labelRolloff"
+                        android:layout_width="52dp"
+                        android:layout_height="match_parent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text="ROLL"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderRolloff"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:stepSize="1"
+                        android:value="0"
+                        android:valueFrom="0"
+                        android:valueTo="100"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/phos_accent_amber"
+                        app:thumbRadius="7dp"
+                        app:trackColorActive="@color/phos_accent_amber"
+                        app:trackColorInactive="@color/phos_card_border"
+                        app:trackHeight="3dp" />
+
+                    <TextView
+                        android:id="@+id/tvRolloffValue"
                         android:layout_width="46dp"
                         android:layout_height="wrap_content"
                         android:fontFamily="monospace"
@@ -1206,7 +1309,104 @@
 
                 </LinearLayout>
 
-            </LinearLayout>
+                <!-- Color Grain -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="30dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/labelColorGrain"
+                        android:layout_width="52dp"
+                        android:layout_height="match_parent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text="C GRN"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderColorGrain"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:stepSize="1"
+                        android:value="0"
+                        android:valueFrom="0"
+                        android:valueTo="100"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/phos_accent_amber"
+                        app:thumbRadius="7dp"
+                        app:trackColorActive="@color/phos_accent_amber"
+                        app:trackColorInactive="@color/phos_card_border"
+                        app:trackHeight="3dp" />
+
+                    <TextView
+                        android:id="@+id/tvColorGrainValue"
+                        android:layout_width="46dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="0"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="9sp" />
+
+                </LinearLayout>
+
+                <!-- Light Leak -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="30dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/labelLightLeak"
+                        android:layout_width="52dp"
+                        android:layout_height="match_parent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text="LEAK"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderLightLeak"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:stepSize="1"
+                        android:value="0"
+                        android:valueFrom="0"
+                        android:valueTo="100"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/phos_accent_amber"
+                        app:thumbRadius="7dp"
+                        app:trackColorActive="@color/phos_accent_amber"
+                        app:trackColorInactive="@color/phos_card_border"
+                        app:trackHeight="3dp" />
+
+                    <TextView
+                        android:id="@+id/tvLightLeakValue"
+                        android:layout_width="46dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="0"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="9sp" />
+
+                </LinearLayout>
+
+                </LinearLayout>
+            </ScrollView>
 
         </LinearLayout>
 

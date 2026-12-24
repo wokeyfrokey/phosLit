@@ -81,6 +81,23 @@ class LutRenderer(
     private var compositeChromaLoc = -1
     private var compositeGrainSizeLoc = -1
     private var compositeFadeLoc = -1
+    private var compositeTexelSizeLoc = -1
+    private var compositeSoftnessLoc = -1
+    private var compositeRolloffLoc = -1
+    private var compositeColorGrainLoc = -1
+    private var compositeLightLeakLoc = -1
+
+    // Sensor preview buffer dimensions (for uTexelSize in the micro-softness tap).
+    @Volatile
+    private var sourceWidth = 0
+
+    @Volatile
+    private var sourceHeight = 0
+
+    fun setSourceSize(width: Int, height: Int) {
+        sourceWidth = width
+        sourceHeight = height
+    }
 
     private var startTimeMs = SystemClock.uptimeMillis()
 
@@ -215,6 +232,14 @@ class LutRenderer(
         GLES30.glUniform1f(compositeChromaLoc, look.chromaAberration.coerceIn(0f, 1f))
         GLES30.glUniform1f(compositeGrainSizeLoc, look.grainSize.coerceIn(0.5f, 2.5f))
         GLES30.glUniform1f(compositeFadeLoc, look.fade.coerceIn(0f, 1f))
+        // uTexelSize: sensor buffer texel if known, else fall back to viewport scale.
+        val texelW = if (sourceWidth > 0) 1f / sourceWidth else 1f / viewWidth
+        val texelH = if (sourceHeight > 0) 1f / sourceHeight else 1f / viewHeight
+        GLES30.glUniform2f(compositeTexelSizeLoc, texelW, texelH)
+        GLES30.glUniform1f(compositeSoftnessLoc, look.lensSoftness.coerceIn(0f, 1f))
+        GLES30.glUniform1f(compositeRolloffLoc, look.highlightRolloff.coerceIn(0f, 1f))
+        GLES30.glUniform1f(compositeColorGrainLoc, look.colorGrain.coerceIn(0f, 1f))
+        GLES30.glUniform1f(compositeLightLeakLoc, look.lightLeak.coerceIn(0f, 1f))
 
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
         GLES30.glBindVertexArray(0)
@@ -299,6 +324,11 @@ class LutRenderer(
         compositeChromaLoc = GLES30.glGetUniformLocation(compositeProgram, "uChromaAberration")
         compositeGrainSizeLoc = GLES30.glGetUniformLocation(compositeProgram, "uGrainSize")
         compositeFadeLoc = GLES30.glGetUniformLocation(compositeProgram, "uFade")
+        compositeTexelSizeLoc = GLES30.glGetUniformLocation(compositeProgram, "uTexelSize")
+        compositeSoftnessLoc = GLES30.glGetUniformLocation(compositeProgram, "uLensSoftness")
+        compositeRolloffLoc = GLES30.glGetUniformLocation(compositeProgram, "uHighlightRolloff")
+        compositeColorGrainLoc = GLES30.glGetUniformLocation(compositeProgram, "uColorGrain")
+        compositeLightLeakLoc = GLES30.glGetUniformLocation(compositeProgram, "uLightLeak")
     }
 
     private fun setupCameraTexture() {
@@ -501,9 +531,14 @@ class LutRenderer(
     companion object {
         private const val TAG = "LutRenderer"
 
-        // The OffscreenFilmBaker compiles these EXACT sources (only swapping the
-        // samplerExternalOES camera texture for a plain sampler2D) so the baked
-        // film .jpg stays pixel-mathematically 1:1 with the live viewfinder.
+        // The OffscreenFilmBaker compiles the *_BAKER_SHADER variants below: same
+        // GLSL math block, plain sampler2D camera texture instead of the external
+        // OES one. Shared builder functions guarantee the live viewfinder and the
+        // baked film .jpg stay pixel-mathematically 1:1 with zero text replacement.
+        private const val EXT_EXTERNAL = "#extension GL_OES_EGL_image_external_essl3 : require"
+        private const val SAMPLER_EXTERNAL = "uniform samplerExternalOES uCameraTex;"
+        private const val SAMPLER_2D = "uniform sampler2D uCameraTex;"
+
         internal const val CAMERA_VERTEX_SHADER = """#version 300 es
 layout(location = 0) in vec2 aPosition;
 layout(location = 1) in vec2 aTexCoord;
@@ -532,12 +567,13 @@ void main() {
 }
 """
 
-        internal const val THRESHOLD_FRAGMENT_SHADER = """#version 300 es
-#extension GL_OES_EGL_image_external_essl3 : require
+        private fun thresholdFragment(extension: String, cameraSampler: String): String =
+            """#version 300 es
+$extension
 precision mediump float;
 
 in highp vec2 vCameraUv;
-uniform samplerExternalOES uCameraTex;
+$cameraSampler
 
 out vec4 fragColor;
 
@@ -550,6 +586,9 @@ void main() {
     fragColor = vec4(glow, 1.0);
 }
 """
+
+        internal val THRESHOLD_FRAGMENT_SHADER = thresholdFragment(EXT_EXTERNAL, SAMPLER_EXTERNAL)
+        internal val THRESHOLD_FRAGMENT_BAKER_SHADER = thresholdFragment("", SAMPLER_2D)
 
         internal const val BLUR_FRAGMENT_SHADER = """#version 300 es
 precision mediump float;
@@ -570,14 +609,15 @@ void main() {
 }
 """
 
-        internal const val COMPOSITE_FRAGMENT_SHADER = """#version 300 es
-#extension GL_OES_EGL_image_external_essl3 : require
+        private fun compositeFragment(extension: String, cameraSampler: String): String =
+            """#version 300 es
+$extension
 precision mediump float;
 
 in highp vec2 vCameraUv;
 in highp vec2 vScreenUv;
 
-uniform samplerExternalOES uCameraTex;
+$cameraSampler
 uniform sampler2D uHalationTex;
 uniform highp sampler3D uLutTex;
 uniform highp float uLutSize;
@@ -604,6 +644,13 @@ uniform float uChromaAberration;
 uniform float uGrainSize;
 uniform float uFade;
 
+// Vintage optical/photochemical physics layer (all 0 = untouched .cube path).
+uniform highp vec2 uTexelSize;
+uniform float uLensSoftness;
+uniform float uHighlightRolloff;
+uniform float uColorGrain;
+uniform float uLightLeak;
+
 out vec4 fragColor;
 
 highp float hash12(highp vec2 p) {
@@ -623,6 +670,17 @@ void main() {
         baseColor.b = texture(uCameraTex, vCameraUv - caOff).b;
     } else {
         baseColor = texture(uCameraTex, vCameraUv).rgb;
+    }
+
+    // --- 1b) Vintage glass micro-softness: 4-tap sub-texel radial blend that melts
+    //         modern sensor micro-sharpening (uncoated 1980s glass feel) BEFORE tone.
+    if (uLensSoftness > 0.001) {
+        highp vec2 soft = uTexelSize * 0.75;
+        vec3 softSum = texture(uCameraTex, vCameraUv + vec2(soft.x, 0.0)).rgb
+            + texture(uCameraTex, vCameraUv - vec2(soft.x, 0.0)).rgb
+            + texture(uCameraTex, vCameraUv + vec2(0.0, soft.y)).rgb
+            + texture(uCameraTex, vCameraUv - vec2(0.0, soft.y)).rgb;
+        baseColor = mix(baseColor, softSum * 0.25, uLensSoftness * 0.85);
     }
 
     // --- 2) Basic tone: Exposure -> Brightness -> Warmth -> Contrast -> Highlights/Shadows
@@ -646,6 +704,23 @@ void main() {
         baseColor = clamp(baseColor, 0.0, 1.0);
     }
 
+    // --- 3b) Filmic highlight shoulder: soft-knee log compression of the upper
+    //         luma band (>0.65) AFTER glow, BEFORE the LUT, so lamps and white
+    //         surfaces roll off into creamy textured film highlights instead of
+    //         clipping into flat digital white blocks. Tinted faintly warm: print
+    //         emulsion whites are never neutral.
+    if (uHighlightRolloff > 0.001) {
+        float shoulderLuma = dot(baseColor, vec3(0.2126, 0.7152, 0.0722));
+        if (shoulderLuma > 0.65) {
+            float t = (shoulderLuma - 0.65) / 0.35;
+            float compressed = t / (1.0 + uHighlightRolloff * 2.1 * t);
+            float targetLuma = 0.65 + 0.35 * compressed;
+            baseColor *= targetLuma / max(shoulderLuma, 1e-4);
+            baseColor += vec3(0.014, 0.006, 0.0) * compressed * uHighlightRolloff;
+            baseColor = clamp(baseColor, 0.0, 1.0);
+        }
+    }
+
     // --- 4) Color science: 3D LUT lookup mixed by intensity.
     highp float scale = (uLutSize - 1.0) / uLutSize;
     highp float offset = 0.5 / uLutSize;
@@ -654,13 +729,44 @@ void main() {
     vec3 color = mix(baseColor, graded, uIntensity);
 
     // --- 5) Emulsion finish: luminance-weighted organic grain (midtone bell curve,
-    //        cell size driven by grainSize) -> matte fade -> vignette.
+    //        cell size driven by grainSize) -> RGB dye-cloud speckle -> light leak
+    //        -> matte fade -> vignette.
     if (uGrain > 0.001) {
         highp vec2 grainCell = floor(vScreenUv * (900.0 / uGrainSize));
         highp float n = hash12(grainCell + fract(uTime) * 257.0) - 0.5;
         float grainLuma = dot(clamp(color, 0.0, 1.0), vec3(0.2126, 0.7152, 0.0722));
         float grainWeight = 0.25 + 3.0 * grainLuma * (1.0 - grainLuma);
         color += vec3(n * uGrain * grainWeight * 0.42);
+    }
+
+    // --- 5b) RGB dye-cloud grain: per-channel silver-halide speckle (C-41 blue
+    //         layer coarsest, green finest), clustered in midtones + shadows like
+    //         a scanned color negative instead of uniform monochrome static.
+    if (uColorGrain > 0.001) {
+        highp vec2 dyeCell = floor(vScreenUv * (820.0 / uGrainSize));
+        highp float dyeSeed = fract(uTime) * 257.0;
+        highp float nr = hash12(dyeCell + dyeSeed + vec2(0.0, 0.0)) - 0.5;
+        highp float ng = hash12(dyeCell + dyeSeed + vec2(31.7, 11.3)) - 0.5;
+        highp float nb = hash12(dyeCell + dyeSeed + vec2(57.1, 91.7)) - 0.5;
+        float dyeLuma = dot(clamp(color, 0.0, 1.0), vec3(0.2126, 0.7152, 0.0722));
+        float dyeWeight = 0.30 + 2.0 * dyeLuma * (1.0 - dyeLuma) + 0.55 * (1.0 - dyeLuma);
+        color += vec3(nr, ng * 0.55, nb * (1.25 + (1.0 - dyeLuma) * 0.5))
+            * uColorGrain * dyeWeight * 0.30;
+    }
+
+    // --- 5c) Analog edge light leak: asymmetric amber-crimson wash drifting along
+    //         the frame border, slowly breathing in the viewfinder, seeded per-shot
+    //         by the baker's uTime so every print leaks from a different corner.
+    if (uLightLeak > 0.001) {
+        highp float leakPhase = fract(uTime * 0.021);
+        vec2 anchor = vec2(
+            0.5 + 0.62 * sin(leakPhase * 6.28318),
+            0.5 + 0.62 * cos(leakPhase * 4.71)
+        );
+        vec2 leakD = (vScreenUv - anchor) * vec2(1.12, 1.0);
+        float leakMask = pow(max(1.0 - length(leakD) / 0.95, 0.0), 2.3);
+        float breath = max(0.72 + 0.28 * sin(uTime * 0.55), 0.0);
+        color += vec3(0.34, 0.12, 0.03) * leakMask * uLightLeak * 0.85 * breath;
     }
 
     if (uFade > 0.001) {
@@ -677,5 +783,8 @@ void main() {
     fragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
 }
 """
+
+        internal val COMPOSITE_FRAGMENT_SHADER = compositeFragment(EXT_EXTERNAL, SAMPLER_EXTERNAL)
+        internal val COMPOSITE_FRAGMENT_BAKER_SHADER = compositeFragment("", SAMPLER_2D)
     }
 }

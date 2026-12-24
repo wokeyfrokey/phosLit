@@ -2,7 +2,6 @@ package com.phoslit.app.gl
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Matrix
 import android.media.ExifInterface
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -27,16 +26,25 @@ import javax.microedition.khronos.egl.EGL10
  * GLSurfaceView render thread (live viewfinder) is never touched: a 12MP bake
  * (~100-200 ms on Adreno 750) never drops a preview frame.
  *
- * It compiles the EXACT same GLSL math as LutRenderer (same source strings,
- * only the samplerExternalOES camera texture swapped for a plain sampler2D),
- * so the baked film .jpg matches the viewfinder 1:1: chromatic aberration ->
- * tone -> shared 1/4-res glow (halation + bloom) -> 3D LUT -> organic grain ->
- * matte fade -> vignette.
+ * It compiles the SHARED BAKER GLSL variants from LutRenderer (single math block,
+ * plain sampler2D camera texture instead of the external OES one), so the baked
+ * film .jpg is 1:1 with the live viewfinder: chromatic aberration -> lens
+ * softness -> tone -> shared glow (halation + bloom) -> filmic highlight
+ * shoulder -> 3D LUT -> organic grain -> RGB dye grain -> light leak -> fade ->
+ * vignette.
  *
- * Blur FBOs are sized by a fixed reference short edge (not a quarter of the
- * photo), so glow spread stays percentage-identical to the live preview at any
- * capture megapixel count, while the normalized vScreenUv grain math is
+ * Orientation is handled ENTIRELY on the GPU: the capture rotation is baked into
+ * uTexMatrix and the output FBO dimensions are swapped for 90/270, so vignette,
+ * chromatic aberration, grain, and the light leak all live in upright output
+ * space with zero CPU bitmap copies (no 48 MB rotate allocation per shot).
+ *
+ * Blur FBOs use a fixed reference short edge (not a quarter of the photo), so
+ * glow spread stays percentage-identical to the live preview at any capture
+ * megapixel count, while the normalized vScreenUv grain math is
  * resolution-independent by construction.
+ *
+ * Every failure path records a human-readable [lastError] so the UI can say
+ * WHY a bake failed instead of going silent.
  */
 class OffscreenFilmBaker {
 
@@ -48,6 +56,10 @@ class OffscreenFilmBaker {
 
     private var maxTextureSize = DEFAULT_MAX_DIMENSION
 
+    /** Human-readable reason for the most recent failed bake (null = healthy). */
+    var lastError: String? = null
+        private set
+
     // Persistent GL state (created once per EGL context, reused across captures).
     private var vaoId = 0
     private var vboId = 0
@@ -57,9 +69,9 @@ class OffscreenFilmBaker {
 
     private var thresholdCameraTexLoc = -1
     private var thresholdTexMatrixLoc = -1
-    private var compositeTexMatrixLoc = -1
     private var blurInputTexLoc = -1
     private var blurTexelStepLoc = -1
+    private var compositeTexMatrixLoc = -1
     private var compositeCameraTexLoc = -1
     private var compositeHalationTexLoc = -1
     private var compositeLutTexLoc = -1
@@ -79,15 +91,22 @@ class OffscreenFilmBaker {
     private var compositeChromaLoc = -1
     private var compositeGrainSizeLoc = -1
     private var compositeFadeLoc = -1
+    private var compositeTexelSizeLoc = -1
+    private var compositeSoftnessLoc = -1
+    private var compositeRolloffLoc = -1
+    private var compositeColorGrainLoc = -1
+    private var compositeLightLeakLoc = -1
 
     /**
      * Bakes [jpegBytes] through the film pipeline and returns JPEG (quality 95)
-     * bytes, or null on any failure (the RAW negative is always still saved).
+     * bytes, or null on any failure (check [lastError]; the RAW negative is
+     * always still saved).
      *
      * @param rotationDegrees clockwise rotation needed to make the sensor JPEG
-     *   upright. Applied on the CPU BEFORE GPU upload so radial vignette,
-     *   edge chromatic aberration, and grain all orient with the photo.
-     * @param timeSeedSec deterministic grain seed derived from the capture timestamp.
+     *   upright. Applied as a GPU uTexMatrix transform; output FBO dimensions are
+     *   swapped for 90/270 so the print is upright with centered vignette/CA.
+     * @param timeSeedSec deterministic grain + light-leak seed derived from the
+     *   capture timestamp, so every frame gets its own organic placement.
      */
     @Synchronized
     fun bake(
@@ -97,15 +116,23 @@ class OffscreenFilmBaker {
         rotationDegrees: Int,
         timeSeedSec: Float
     ): ByteArray? {
+        lastError = null
         return try {
-            if (!ensureCurrent()) return null
-            val source = decodeUpright(jpegBytes, rotationDegrees) ?: return null
+            if (!ensureCurrent()) {
+                lastError = "EGL pbuffer context init failed"
+                return null
+            }
+            val effectiveDegrees =
+                if (rotationDegrees != 0) rotationDegrees else exifDegrees(jpegBytes)
+            val source = decodeScaled(jpegBytes)
+                ?: return fail("JPEG decode failed (${jpegBytes.size} bytes)")
             try {
-                renderAndRead(source, look.clamped(), lut, timeSeedSec)
+                renderAndRead(source, look.clamped(), lut, normalizeDegrees(effectiveDegrees), timeSeedSec)
             } finally {
                 source.recycle()
             }
         } catch (e: Exception) {
+            lastError = "Bake exception: ${e.message}"
             Log.e(TAG, "Offscreen film bake failed", e)
             null
         }
@@ -221,16 +248,16 @@ class OffscreenFilmBaker {
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
         GLES30.glBindVertexArray(0)
 
-        thresholdProgram = linkProgram(LutRenderer.CAMERA_VERTEX_SHADER, externalToSampler2D(LutRenderer.THRESHOLD_FRAGMENT_SHADER))
+        // Shared math variants compiled with a plain sampler2D camera texture.
+        thresholdProgram = linkProgram(LutRenderer.CAMERA_VERTEX_SHADER, LutRenderer.THRESHOLD_FRAGMENT_BAKER_SHADER)
         blurProgram = linkProgram(LutRenderer.BLUR_VERTEX_SHADER, LutRenderer.BLUR_FRAGMENT_SHADER)
-        compositeProgram = linkProgram(LutRenderer.CAMERA_VERTEX_SHADER, externalToSampler2D(LutRenderer.COMPOSITE_FRAGMENT_SHADER))
+        compositeProgram = linkProgram(LutRenderer.CAMERA_VERTEX_SHADER, LutRenderer.COMPOSITE_FRAGMENT_BAKER_SHADER)
 
         thresholdCameraTexLoc = GLES30.glGetUniformLocation(thresholdProgram, "uCameraTex")
-        // uTexMatrix is fed the identity on this path; the matrix uniform is required by the shared vertex shader.
         thresholdTexMatrixLoc = GLES30.glGetUniformLocation(thresholdProgram, "uTexMatrix")
-        compositeTexMatrixLoc = GLES30.glGetUniformLocation(compositeProgram, "uTexMatrix")
         blurInputTexLoc = GLES30.glGetUniformLocation(blurProgram, "uInputTex")
         blurTexelStepLoc = GLES30.glGetUniformLocation(blurProgram, "uTexelStep")
+        compositeTexMatrixLoc = GLES30.glGetUniformLocation(compositeProgram, "uTexMatrix")
         compositeCameraTexLoc = GLES30.glGetUniformLocation(compositeProgram, "uCameraTex")
         compositeHalationTexLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationTex")
         compositeLutTexLoc = GLES30.glGetUniformLocation(compositeProgram, "uLutTex")
@@ -250,6 +277,11 @@ class OffscreenFilmBaker {
         compositeChromaLoc = GLES30.glGetUniformLocation(compositeProgram, "uChromaAberration")
         compositeGrainSizeLoc = GLES30.glGetUniformLocation(compositeProgram, "uGrainSize")
         compositeFadeLoc = GLES30.glGetUniformLocation(compositeProgram, "uFade")
+        compositeTexelSizeLoc = GLES30.glGetUniformLocation(compositeProgram, "uTexelSize")
+        compositeSoftnessLoc = GLES30.glGetUniformLocation(compositeProgram, "uLensSoftness")
+        compositeRolloffLoc = GLES30.glGetUniformLocation(compositeProgram, "uHighlightRolloff")
+        compositeColorGrainLoc = GLES30.glGetUniformLocation(compositeProgram, "uColorGrain")
+        compositeLightLeakLoc = GLES30.glGetUniformLocation(compositeProgram, "uLightLeak")
 
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
@@ -268,46 +300,66 @@ class OffscreenFilmBaker {
 
     // ---------------- Bake pipeline ----------------
 
-    private fun renderAndRead(source: Bitmap, look: LookParams, lut: CubeLut, timeSeedSec: Float): ByteArray? {
-        val width = source.width
-        val height = source.height
-        if (width > maxTextureSize || height > maxTextureSize) return null
+    private fun renderAndRead(
+        source: Bitmap,
+        look: LookParams,
+        lut: CubeLut,
+        rotationDegrees: Int,
+        timeSeedSec: Float
+    ): ByteArray? {
+        val srcW = source.width
+        val srcH = source.height
+        if (srcW > maxTextureSize || srcH > maxTextureSize) {
+            return fail("source ${srcW}x$srcH exceeds GL_MAX_TEXTURE_SIZE=$maxTextureSize")
+        }
+
+        // Output dimensions swap for quarter turns; the print must be upright.
+        val swap = rotationDegrees == 90 || rotationDegrees == 270
+        val outW = if (swap) srcH else srcW
+        val outH = if (swap) srcW else srcH
+        if (outW > maxTextureSize || outH > maxTextureSize) {
+            return fail("output ${outW}x$outH exceeds GL_MAX_TEXTURE_SIZE=$maxTextureSize")
+        }
+        val texMatrix = rotationMatrix(rotationDegrees)
 
         val srcTex = createBitmapTexture(source)
         val lutTex = createLutTexture(lut)
 
-        // Glow blur FBOs: fixed reference short edge keeps halation/bloom spread
-        // percentage-identical to the viewfinder at any photo resolution.
-        val shortEdge = minOf(width, height)
+        // Glow blur FBOs: fixed reference short edge on the OUTPUT aspect keeps
+        // halation/bloom spread percentage-identical to the viewfinder.
+        val shortEdge = minOf(outW, outH)
         val ref = GLOW_REFERENCE_SHORT_EDGE.coerceAtMost(shortEdge)
         val glowW: Int
         val glowH: Int
-        if (width <= height) {
+        if (outW <= outH) {
             glowW = ref
-            glowH = maxOf(1, ref.toLong().let { it * height / width }.toInt())
+            glowH = maxOf(1, ref.toLong().let { it * outH / outW }.toInt())
         } else {
             glowH = ref
-            glowW = maxOf(1, ref.toLong().let { it * width / height }.toInt())
+            glowW = maxOf(1, ref.toLong().let { it * outW / outH }.toInt())
         }
         val (glowFboA, glowTexA) = createFboTexture(glowW, glowH)
         val (glowFboB, glowTexB) = createFboTexture(glowW, glowH)
-        val (outFbo, outTex) = createFboTexture(width, height)
+        val (outFbo, outTex) = createFboTexture(outW, outH)
 
         try {
             GLES30.glBindVertexArray(vaoId)
             val runGlow = look.halation > 0.001f || look.bloom > 0.001f
 
             if (runGlow) {
-                // Pass 1: neutral highlight threshold (src -> glowA)
+                // Pass 1: neutral highlight threshold, GPU-rotated (src -> glowA).
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, glowFboA)
                 GLES30.glViewport(0, 0, glowW, glowH)
                 GLES30.glUseProgram(thresholdProgram)
-                GLES30.glUniformMatrix4fv(thresholdTexMatrixLoc, 1, false, IDENTITY_MATRIX, 0)
+                GLES30.glUniformMatrix4fv(thresholdTexMatrixLoc, 1, false, texMatrix, 0)
                 GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, srcTex)
                 GLES30.glUniform1i(thresholdCameraTexLoc, 0)
                 GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+                checkGlError("pass1 threshold")
+            }
 
+            if (lastError == null && runGlow) {
                 // Pass 2: horizontal Gaussian blur (A -> B)
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, glowFboB)
                 GLES30.glUseProgram(blurProgram)
@@ -316,6 +368,7 @@ class OffscreenFilmBaker {
                 GLES30.glUniform1i(blurInputTexLoc, 0)
                 GLES30.glUniform2f(blurTexelStepLoc, 1f / glowW, 0f)
                 GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+                checkGlError("pass2 blurH")
 
                 // Pass 3: vertical Gaussian blur (B -> A)
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, glowFboA)
@@ -324,62 +377,76 @@ class OffscreenFilmBaker {
                 GLES30.glUniform1i(blurInputTexLoc, 0)
                 GLES30.glUniform2f(blurTexelStepLoc, 0f, 1f / glowH)
                 GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+                checkGlError("pass3 blurV")
             }
 
-            // Pass 4: full-res composite into the output FBO.
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, outFbo)
-            GLES30.glViewport(0, 0, width, height)
-            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+            // Pass 4: full-res composite into the upright output FBO.
+            if (lastError == null) {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, outFbo)
+                GLES30.glViewport(0, 0, outW, outH)
+                GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
 
-            GLES30.glUseProgram(compositeProgram)
-            GLES30.glUniformMatrix4fv(compositeTexMatrixLoc, 1, false, IDENTITY_MATRIX, 0)
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, srcTex)
-            GLES30.glUniform1i(compositeCameraTexLoc, 0)
+                GLES30.glUseProgram(compositeProgram)
+                GLES30.glUniformMatrix4fv(compositeTexMatrixLoc, 1, false, texMatrix, 0)
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, srcTex)
+                GLES30.glUniform1i(compositeCameraTexLoc, 0)
 
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, glowTexA)
-            GLES30.glUniform1i(compositeHalationTexLoc, 1)
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, glowTexA)
+                GLES30.glUniform1i(compositeHalationTexLoc, 1)
 
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTex)
-            GLES30.glUniform1i(compositeLutTexLoc, 2)
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTex)
+                GLES30.glUniform1i(compositeLutTexLoc, 2)
 
-            // Same clamps as LutRenderer.onDrawFrame for exact parity.
-            GLES30.glUniform1f(compositeLutSizeLoc, lut.size.toFloat())
-            GLES30.glUniform1f(compositeIntensityLoc, look.intensity.coerceIn(0f, 1f))
-            GLES30.glUniform1f(compositeGrainLoc, look.grain.coerceIn(0f, 0.4f))
-            GLES30.glUniform1f(compositeHalationLoc, look.halation.coerceIn(0f, 1f))
-            GLES30.glUniform1f(compositeVignetteLoc, look.vignette.coerceIn(0f, 1f))
-            GLES30.glUniform1f(compositeTimeLoc, timeSeedSec)
-            GLES30.glUniform1f(compositeExposureEvLoc, look.exposureEv.coerceIn(-2f, 2f))
-            GLES30.glUniform1f(compositeBrightnessLoc, look.brightness.coerceIn(-0.5f, 0.5f))
-            GLES30.glUniform1f(compositeContrastLoc, look.contrast.coerceIn(0.5f, 1.5f))
-            GLES30.glUniform1f(compositeHighlightsLoc, look.highlights.coerceIn(-1f, 1f))
-            GLES30.glUniform1f(compositeShadowsLoc, look.shadows.coerceIn(-1f, 1f))
-            GLES30.glUniform1f(compositeWarmthLoc, look.warmth.coerceIn(-1f, 1f))
-            GLES30.glUniform1f(compositeBloomLoc, look.bloom.coerceIn(0f, 1f))
-            GLES30.glUniform1f(compositeChromaLoc, look.chromaAberration.coerceIn(0f, 1f))
-            GLES30.glUniform1f(compositeGrainSizeLoc, look.grainSize.coerceIn(0.5f, 2.5f))
-            GLES30.glUniform1f(compositeFadeLoc, look.fade.coerceIn(0f, 1f))
+                // Same clamps as LutRenderer.onDrawFrame for exact parity.
+                GLES30.glUniform1f(compositeLutSizeLoc, lut.size.toFloat())
+                GLES30.glUniform1f(compositeIntensityLoc, look.intensity.coerceIn(0f, 1f))
+                GLES30.glUniform1f(compositeGrainLoc, look.grain.coerceIn(0f, 0.4f))
+                GLES30.glUniform1f(compositeHalationLoc, look.halation.coerceIn(0f, 1f))
+                GLES30.glUniform1f(compositeVignetteLoc, look.vignette.coerceIn(0f, 1f))
+                GLES30.glUniform1f(compositeTimeLoc, timeSeedSec)
+                GLES30.glUniform1f(compositeExposureEvLoc, look.exposureEv.coerceIn(-2f, 2f))
+                GLES30.glUniform1f(compositeBrightnessLoc, look.brightness.coerceIn(-0.5f, 0.5f))
+                GLES30.glUniform1f(compositeContrastLoc, look.contrast.coerceIn(0.5f, 1.5f))
+                GLES30.glUniform1f(compositeHighlightsLoc, look.highlights.coerceIn(-1f, 1f))
+                GLES30.glUniform1f(compositeShadowsLoc, look.shadows.coerceIn(-1f, 1f))
+                GLES30.glUniform1f(compositeWarmthLoc, look.warmth.coerceIn(-1f, 1f))
+                GLES30.glUniform1f(compositeBloomLoc, look.bloom.coerceIn(0f, 1f))
+                GLES30.glUniform1f(compositeChromaLoc, look.chromaAberration.coerceIn(0f, 1f))
+                GLES30.glUniform1f(compositeGrainSizeLoc, look.grainSize.coerceIn(0.5f, 2.5f))
+                GLES30.glUniform1f(compositeFadeLoc, look.fade.coerceIn(0f, 1f))
+                // Tap radius lives in SOURCE texture space.
+                GLES30.glUniform2f(compositeTexelSizeLoc, 1f / srcW, 1f / srcH)
+                GLES30.glUniform1f(compositeSoftnessLoc, look.lensSoftness.coerceIn(0f, 1f))
+                GLES30.glUniform1f(compositeRolloffLoc, look.highlightRolloff.coerceIn(0f, 1f))
+                GLES30.glUniform1f(compositeColorGrainLoc, look.colorGrain.coerceIn(0f, 1f))
+                GLES30.glUniform1f(compositeLightLeakLoc, look.lightLeak.coerceIn(0f, 1f))
 
-            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
-            GLES30.glBindVertexArray(0)
+                GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+                GLES30.glBindVertexArray(0)
+                checkGlError("pass4 composite")
+            }
 
             // Read the composited frame back (top-down matches Bitmap row order:
             // FBO row 0 samples source texture v=0, i.e. the bitmap's first row).
+            if (lastError != null) return null
             val pixels = ByteBuffer
-                .allocateDirect(width * height * 4)
+                .allocateDirect(outW * outH * 4)
                 .order(ByteOrder.nativeOrder())
             GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 1)
-            GLES30.glReadPixels(0, 0, width, height, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixels)
+            GLES30.glReadPixels(0, 0, outW, outH, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixels)
+            checkGlError("readPixels")
+            if (lastError != null) return null
             pixels.position(0)
 
-            val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val output = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
             output.copyPixelsFromBuffer(pixels)
             try {
-                val out = ByteArrayOutputStream(width * height / 6)
-                output.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+                val out = ByteArrayOutputStream(outW * outH / 6)
+                val compressed = output.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+                if (!compressed) return fail("JPEG compression failed")
                 return out.toByteArray()
             } finally {
                 output.recycle()
@@ -394,6 +461,24 @@ class OffscreenFilmBaker {
                 .filter { it != 0 }
                 .forEach { GLES30.glDeleteFramebuffers(1, intArrayOf(it), 0) }
         }
+    }
+
+    private fun fail(message: String): ByteArray? {
+        lastError = message
+        Log.e(TAG, message)
+        return null
+    }
+
+    private fun checkGlError(context: String) {
+        if (lastError != null) return
+        var err = GLES30.glGetError()
+        if (err == GLES30.GL_NO_ERROR) return
+        val sb = StringBuilder("GL error after $context:")
+        while (err != GLES30.GL_NO_ERROR) {
+            sb.append(" 0x").append(Integer.toHexString(err))
+            err = GLES30.glGetError()
+        }
+        fail(sb.toString())
     }
 
     // ---------------- GL helpers ----------------
@@ -452,16 +537,43 @@ class OffscreenFilmBaker {
         )
         val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
         if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
-            Log.e(TAG, "Offscreen FBO incomplete status=$status (${width}x$height)")
+            Log.e(TAG, "Offscreen FBO incomplete status=0x${Integer.toHexString(status)} (${width}x$height)")
+            if (lastError == null) {
+                lastError = "FBO incomplete 0x${Integer.toHexString(status)} at ${width}x$height"
+            }
         }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         return fbo to tex
     }
 
-    private fun externalToSampler2D(source: String): String = source
-        .replace("#extension GL_OES_EGL_image_external_essl3 : require\n", "")
-        .replace("uniform samplerExternalOES uCameraTex;", "uniform sampler2D uCameraTex;")
+    /**
+     * Column-major 4x4 mapping OUTPUT screen uv -> SOURCE texture uv, so the GPU
+     * rotates the sensor frame upright. s' = m[0]u + m[4]v + m[12]; t' = m[1]u +
+     * m[5]v + m[13]. Derived so a clockwise rotation by [degrees] places the
+     * source's corresponding edge at the output top (verified per quarter turn).
+     */
+    private fun rotationMatrix(degrees: Int): FloatArray = when (degrees) {
+        90 -> floatArrayOf(
+            0f, -1f, 0f, 0f,
+            1f, 0f, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            0f, 1f, 0f, 1f
+        )
+        180 -> floatArrayOf(
+            -1f, 0f, 0f, 0f,
+            0f, -1f, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            1f, 1f, 0f, 1f
+        )
+        270 -> floatArrayOf(
+            0f, 1f, 0f, 0f,
+            -1f, 0f, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            1f, 0f, 0f, 1f
+        )
+        else -> IDENTITY_MATRIX
+    }
 
     private fun compileShader(type: Int, source: String): Int {
         val shader = GLES30.glCreateShader(type)
@@ -496,7 +608,12 @@ class OffscreenFilmBaker {
         return program
     }
 
-    private fun decodeUpright(jpegBytes: ByteArray, rotationDegrees: Int): Bitmap? {
+    /**
+     * Decodes to ARGB_8888, downsampled only if it would exceed the GL texture
+     * limit. NO CPU rotation: orientation rides on uTexMatrix (zero 48 MB
+     * rotate-copies, no heap spike on back-to-back shots).
+     */
+    private fun decodeScaled(jpegBytes: ByteArray): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -510,16 +627,7 @@ class OffscreenFilmBaker {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        var bitmap = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, opts) ?: return null
-
-        val degrees = normalizeDegrees(rotationDegrees.takeIf { it != 0 } ?: exifDegrees(jpegBytes))
-        if (degrees != 0) {
-            val matrix = Matrix().apply { postRotate(degrees.toFloat()) }
-            val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-            if (rotated !== bitmap) bitmap.recycle()
-            bitmap = rotated
-        }
-        return bitmap
+        return BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, opts)
     }
 
     /** EXIF Orientation fallback when the capture request rotation was not supplied. */

@@ -157,6 +157,11 @@ class AndroidRawEncoder(
                             put("chromaAberration", look.chromaAberration.toDouble())
                             put("grainSize", look.grainSize.toDouble())
                             put("fade", look.fade.toDouble())
+                            // Vintage optical/photochemical physics layer.
+                            put("lensSoftness", look.lensSoftness.toDouble())
+                            put("highlightRolloff", look.highlightRolloff.toDouble())
+                            put("colorGrain", look.colorGrain.toDouble())
+                            put("lightLeak", look.lightLeak.toDouble())
                         }
                     )
                 } else {

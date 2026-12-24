@@ -66,6 +66,7 @@ class GlesViewfinder(context: Context) : ViewfinderRenderer {
             val st = surfaceTexture
                 ?: throw IllegalStateException("SurfaceTexture is not initialized")
             st.setDefaultBufferSize(size.width, size.height)
+            renderer.setSourceSize(size.width, size.height)
             activeSurface?.release()
             val newSurface = Surface(st)
             activeSurface = newSurface

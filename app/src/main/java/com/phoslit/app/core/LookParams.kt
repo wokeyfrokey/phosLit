@@ -23,6 +23,13 @@ import java.nio.FloatBuffer
  *  chromaAberration  0..1    (default 0, radial edge-only R/B fringing)
  *  grainSize         0.5..2.5(default 1, grain coarseness; fine 35mm -> chunky 8mm)
  *  fade              0..1    (default 0, matte black-point lift post-LUT)
+ *
+ * Vintage optical/photochemical physics layer (all default 0 = pure .cube path):
+ *  lensSoftness      0..1    (pre-LUT sub-texel glass micro-blur, kills digital sharpening)
+ *  highlightRolloff  0..1    (filmic soft-knee shoulder on upper luma, creamy highlights)
+ *  colorGrain        0..1    (per-channel RGB dye-cloud speckle, C-41 scanned-negative feel)
+ *  lightLeak         0..1    (asymmetric warm amber edge leak; breathes in preview,
+ *                             seeded per-shot in the offscreen baker)
  */
 data class LookParams(
     val lutFileName: String? = null,
@@ -39,7 +46,11 @@ data class LookParams(
     val bloom: Float = 0.0f,
     val chromaAberration: Float = 0.0f,
     val grainSize: Float = 1.0f,
-    val fade: Float = 0.0f
+    val fade: Float = 0.0f,
+    val lensSoftness: Float = 0.0f,
+    val highlightRolloff: Float = 0.0f,
+    val colorGrain: Float = 0.0f,
+    val lightLeak: Float = 0.0f
 ) {
     /** Hard clamp of every field to its documented safe range before it reaches the GPU or disk. */
     fun clamped(): LookParams = copy(
@@ -56,7 +67,11 @@ data class LookParams(
         bloom = bloom.coerceIn(0f, 1f),
         chromaAberration = chromaAberration.coerceIn(0f, 1f),
         grainSize = grainSize.coerceIn(0.5f, 2.5f),
-        fade = fade.coerceIn(0f, 1f)
+        fade = fade.coerceIn(0f, 1f),
+        lensSoftness = lensSoftness.coerceIn(0f, 1f),
+        highlightRolloff = highlightRolloff.coerceIn(0f, 1f),
+        colorGrain = colorGrain.coerceIn(0f, 1f),
+        lightLeak = lightLeak.coerceIn(0f, 1f)
     )
 
     companion object {

@@ -127,16 +127,19 @@ class MainActivity : AppCompatActivity() {
         cameraController = CameraController(
             context = applicationContext,
             rawEncoder = rawEncoder,
-            onCaptureSaved = { fileName, success ->
+            onCaptureSaved = { fileName, success, detail ->
                 runOnUiThread {
                     if (fileName.isBlank()) {
-                        showStatusPill("Capture failed")
+                        showStatusPill(if (success) "Capture started" else "Capture failed: $detail")
                     } else if (fileName.endsWith(".jpg")) {
-                        showStatusPill(if (success) "Saved Film JPG" else "Film bake failed (RAW kept)")
+                        showStatusPill(
+                            if (success) "Saved Film JPG"
+                            else "Film bake failed: ${detail ?: "unknown"} (RAW kept)"
+                        )
                     } else if (success) {
                         showStatusPill("Saved $fileName")
                     } else {
-                        showStatusPill("RAW capture failed")
+                        showStatusPill("RAW capture failed: ${detail ?: "encode error"}")
                     }
                 }
             },
@@ -427,10 +430,42 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.sliderSoftness.addOnChangeListener { _, value, _ ->
+            binding.tvSoftnessValue.text = value.roundToInt().toString()
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(lensSoftness = value / 100f) }
+            }
+        }
+
+        binding.sliderRolloff.addOnChangeListener { _, value, _ ->
+            binding.tvRolloffValue.text = value.roundToInt().toString()
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(highlightRolloff = value / 100f) }
+            }
+        }
+
+        binding.sliderColorGrain.addOnChangeListener { _, value, _ ->
+            binding.tvColorGrainValue.text = value.roundToInt().toString()
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(colorGrain = value / 100f) }
+            }
+        }
+
+        binding.sliderLightLeak.addOnChangeListener { _, value, _ ->
+            binding.tvLightLeakValue.text = value.roundToInt().toString()
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(lightLeak = value / 100f) }
+            }
+        }
+
         binding.labelBloom.setOnClickListener { binding.sliderBloom.value = 0f }
         binding.labelChroma.setOnClickListener { binding.sliderChroma.value = 0f }
         binding.labelGrainSize.setOnClickListener { binding.sliderGrainSize.value = 100f }
         binding.labelFade.setOnClickListener { binding.sliderFade.value = 0f }
+        binding.labelSoftness.setOnClickListener { binding.sliderSoftness.value = 0f }
+        binding.labelRolloff.setOnClickListener { binding.sliderRolloff.value = 0f }
+        binding.labelColorGrain.setOnClickListener { binding.sliderColorGrain.value = 0f }
+        binding.labelLightLeak.setOnClickListener { binding.sliderLightLeak.value = 0f }
 
         setupHardwareExposureControls()
     }
@@ -647,10 +682,18 @@ class MainActivity : AppCompatActivity() {
         binding.sliderChroma.value = (template.chromaAberration * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
         binding.sliderGrainSize.value = (template.grainSize * 100f).roundToInt().toFloat().coerceIn(50f, 250f)
         binding.sliderFade.value = (template.fade * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
+        binding.sliderSoftness.value = (template.lensSoftness * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
+        binding.sliderRolloff.value = (template.highlightRolloff * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
+        binding.sliderColorGrain.value = (template.colorGrain * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
+        binding.sliderLightLeak.value = (template.lightLeak * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
         binding.tvBloomValue.text = binding.sliderBloom.value.roundToInt().toString()
         binding.tvChromaValue.text = binding.sliderChroma.value.roundToInt().toString()
         binding.tvGrainSizeValue.text = String.format(Locale.US, "%.1fx", binding.sliderGrainSize.value / 100f)
         binding.tvFadeValue.text = binding.sliderFade.value.roundToInt().toString()
+        binding.tvSoftnessValue.text = binding.sliderSoftness.value.roundToInt().toString()
+        binding.tvRolloffValue.text = binding.sliderRolloff.value.roundToInt().toString()
+        binding.tvColorGrainValue.text = binding.sliderColorGrain.value.roundToInt().toString()
+        binding.tvLightLeakValue.text = binding.sliderLightLeak.value.roundToInt().toString()
         isUpdatingSlidersProgrammatically = false
 
         // Reset to the TONE tab each time the editor opens.
@@ -679,7 +722,11 @@ class MainActivity : AppCompatActivity() {
             bloom = source.bloom,
             chromaAberration = source.chromaAberration,
             grainSize = source.grainSize,
-            fade = source.fade
+            fade = source.fade,
+            lensSoftness = source.lensSoftness,
+            highlightRolloff = source.highlightRolloff,
+            colorGrain = source.colorGrain,
+            lightLeak = source.lightLeak
         )
         templates = templateStore.upsertTemplate(copy)
         draftTemplate = copy
@@ -815,16 +862,28 @@ class MainActivity : AppCompatActivity() {
         captureMode = CaptureMode.fromName(
             getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE).getString(KEY_CAPTURE_MODE, null)
         )
-        binding.tvRawBadge.text = captureMode.badgeText
+        applyCaptureModeBadge()
         binding.tvRawBadge.isClickable = true
         binding.tvRawBadge.setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             captureMode = captureMode.next()
-            binding.tvRawBadge.text = captureMode.badgeText
+            applyCaptureModeBadge()
             getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE)
                 .edit().putString(KEY_CAPTURE_MODE, captureMode.name).apply()
             showStatusPill(captureMode.badgeText)
         }
+    }
+
+    /** Subtle active indicator: amber text whenever the film baker is live. */
+    private fun applyCaptureModeBadge() {
+        binding.tvRawBadge.text = captureMode.badgeText
+        binding.tvRawBadge.setTextColor(
+            if (captureMode == CaptureMode.RAW_ONLY) {
+                ContextCompat.getColor(this, R.color.phos_text_primary)
+            } else {
+                ContextCompat.getColor(this, R.color.phos_accent_amber)
+            }
+        )
     }
 
     /** Clockwise degrees the sensor frame must rotate to appear upright on screen. */
