@@ -7,12 +7,16 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Size
 import android.view.HapticFeedbackConstants
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
+import android.graphics.Typeface
 import android.view.animation.DecelerateInterpolator
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -28,6 +32,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
+import com.google.android.material.slider.Slider
 import com.phoslit.app.camera.AndroidRawEncoder
 import com.phoslit.app.camera.CameraController
 import com.phoslit.app.camera.RawLensInfo
@@ -75,6 +80,16 @@ class MainActivity : AppCompatActivity() {
     private var isEditorOpen: Boolean = false
     private var editorTab = 0 // 0 = TONE, 1 = LUT, 2 = OPTICS
     private var isUpdatingSlidersProgrammatically: Boolean = false
+
+    // ---- Grading suite state (LUT tab inner sub-segments: Cube|Curve|Color|HSL) ----
+    private var filmSubTab = 0 // 0 = CUBE, 1 = CURVE, 2 = COLOR, 3 = HSL
+    private var curveChannel = 0 // 0 = LUMA, 1 = R, 2 = G, 3 = B
+    private var selectedHslBand = 0
+    private var histogramOn = false
+    private var beforeAfterBypass = false
+    private var bypassHoldX = 0f
+    private var bypassHoldY = 0f
+    private val activateBypassRunnable = Runnable { enterBeforeAfter() }
 
     private var rawLenses: List<RawLensInfo> = emptyList()
     private var zoomSteps: List<ZoomStep> = emptyList()
@@ -328,28 +343,28 @@ class MainActivity : AppCompatActivity() {
 
         // ---- Film / LUT sliders ----
         binding.sliderIntensity.addOnChangeListener { _, value, _ ->
-            binding.tvIntensityValue.text = "${value.roundToInt()}%"
+            binding.tvIntensityValue.setText("${value.roundToInt()}%")
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(intensity = value / 100f) }
             }
         }
 
         binding.sliderGrain.addOnChangeListener { _, value, _ ->
-            binding.tvGrainValue.text = value.roundToInt().toString()
+            binding.tvGrainValue.setText(value.roundToInt().toString())
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(grain = value / 100f) }
             }
         }
 
         binding.sliderHalation.addOnChangeListener { _, value, _ ->
-            binding.tvHalationValue.text = value.roundToInt().toString()
+            binding.tvHalationValue.setText(value.roundToInt().toString())
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(halation = value / 100f) }
             }
         }
 
         binding.sliderVignette.addOnChangeListener { _, value, _ ->
-            binding.tvVignetteValue.text = value.roundToInt().toString()
+            binding.tvVignetteValue.setText(value.roundToInt().toString())
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(vignette = value / 100f) }
             }
@@ -357,42 +372,42 @@ class MainActivity : AppCompatActivity() {
 
         // ---- Tone sliders (applied in-shader before the 3D LUT) ----
         binding.sliderExposure.addOnChangeListener { _, value, _ ->
-            binding.tvExposureValue.text = formatSigned(value / 10f, 1, "EV")
+            binding.tvExposureValue.setText(formatSigned(value / 10f, 1, "EV"))
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(exposureEv = value / 10f) }
             }
         }
 
         binding.sliderBrightness.addOnChangeListener { _, value, _ ->
-            binding.tvBrightnessValue.text = formatSignedInt(value)
+            binding.tvBrightnessValue.setText(formatSignedInt(value))
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(brightness = value / 100f) }
             }
         }
 
         binding.sliderContrast.addOnChangeListener { _, value, _ ->
-            binding.tvContrastValue.text = value.roundToInt().toString()
+            binding.tvContrastValue.setText(value.roundToInt().toString())
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(contrast = value / 100f) }
             }
         }
 
         binding.sliderHighlights.addOnChangeListener { _, value, _ ->
-            binding.tvHighlightsValue.text = formatSignedInt(value)
+            binding.tvHighlightsValue.setText(formatSignedInt(value))
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(highlights = value / 100f) }
             }
         }
 
         binding.sliderShadows.addOnChangeListener { _, value, _ ->
-            binding.tvShadowsValue.text = formatSignedInt(value)
+            binding.tvShadowsValue.setText(formatSignedInt(value))
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(shadows = value / 100f) }
             }
         }
 
         binding.sliderWarmth.addOnChangeListener { _, value, _ ->
-            binding.tvWarmthValue.text = formatSignedInt(value)
+            binding.tvWarmthValue.setText(formatSignedInt(value))
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(warmth = value / 100f) }
             }
@@ -420,64 +435,64 @@ class MainActivity : AppCompatActivity() {
 
         // ---- Optics sliders (optional film-emulation layer; neutral = pure .cube path) ----
         binding.sliderBloom.addOnChangeListener { _, value, _ ->
-            binding.tvBloomValue.text = value.roundToInt().toString()
+            binding.tvBloomValue.setText(value.roundToInt().toString())
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(bloom = value / 100f) }
             }
         }
 
         binding.sliderChroma.addOnChangeListener { _, value, _ ->
-            binding.tvChromaValue.text = value.roundToInt().toString()
+            binding.tvChromaValue.setText(value.roundToInt().toString())
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(chromaAberration = value / 100f) }
             }
         }
 
         binding.sliderGrainSize.addOnChangeListener { _, value, _ ->
-            binding.tvGrainSizeValue.text =
-                String.format(Locale.US, "%.1fx", value / 100f)
+            binding.tvGrainSizeValue.setText(
+                String.format(Locale.US, "%.1fx", value / 100f))
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(grainSize = value / 100f) }
             }
         }
 
         binding.sliderFade.addOnChangeListener { _, value, _ ->
-            binding.tvFadeValue.text = value.roundToInt().toString()
+            binding.tvFadeValue.setText(value.roundToInt().toString())
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(fade = value / 100f) }
             }
         }
 
         binding.sliderSoftness.addOnChangeListener { _, value, _ ->
-            binding.tvSoftnessValue.text = value.roundToInt().toString()
+            binding.tvSoftnessValue.setText(value.roundToInt().toString())
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(lensSoftness = value / 100f) }
             }
         }
 
         binding.sliderRolloff.addOnChangeListener { _, value, _ ->
-            binding.tvRolloffValue.text = value.roundToInt().toString()
+            binding.tvRolloffValue.setText(value.roundToInt().toString())
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(highlightRolloff = value / 100f) }
             }
         }
 
         binding.sliderColorGrain.addOnChangeListener { _, value, _ ->
-            binding.tvColorGrainValue.text = value.roundToInt().toString()
+            binding.tvColorGrainValue.setText(value.roundToInt().toString())
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(colorGrain = value / 100f) }
             }
         }
 
         binding.sliderLightLeak.addOnChangeListener { _, value, _ ->
-            binding.tvLightLeakValue.text = value.roundToInt().toString()
+            binding.tvLightLeakValue.setText(value.roundToInt().toString())
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(lightLeak = value / 100f) }
             }
         }
 
         binding.sliderBlackFloor.addOnChangeListener { _, value, _ ->
-            binding.tvBlackFloorValue.text = value.roundToInt().toString()
+            binding.tvBlackFloorValue.setText(value.roundToInt().toString())
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(blackFloor = value / 100f) }
             }
@@ -493,7 +508,186 @@ class MainActivity : AppCompatActivity() {
         binding.labelLightLeak.setOnClickListener { binding.sliderLightLeak.value = 0f }
         binding.labelBlackFloor.setOnClickListener { binding.sliderBlackFloor.value = 0f }
 
+        // ---- Grading suite sliders (Cube: whites/blacks; Color: presence + split; HSL: bands) ----
+        binding.sliderWhites.addOnChangeListener { _, value, _ ->
+            binding.tvWhitesValue.setText(formatSignedInt(value))
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(whites = value / 100f) }
+            }
+        }
+        binding.sliderBlacks.addOnChangeListener { _, value, _ ->
+            binding.tvBlacksValue.setText(formatSignedInt(value))
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(blacks = value / 100f) }
+            }
+        }
+        binding.sliderTint.addOnChangeListener { _, value, _ ->
+            binding.tvTintValue.setText(formatSignedInt(value))
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(tint = value / 100f) }
+            }
+        }
+        binding.sliderVibrance.addOnChangeListener { _, value, _ ->
+            binding.tvVibranceValue.setText(formatSignedInt(value))
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(vibrance = value / 100f) }
+            }
+        }
+        binding.sliderSaturation.addOnChangeListener { _, value, _ ->
+            binding.tvSaturationValue.setText(value.roundToInt().toString())
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(saturation = value / 100f) }
+            }
+        }
+        binding.sliderClarity.addOnChangeListener { _, value, _ ->
+            binding.tvClarityValue.setText(formatSignedInt(value))
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(clarity = value / 100f) }
+            }
+        }
+        binding.sliderDehaze.addOnChangeListener { _, value, _ ->
+            binding.tvDehazeValue.setText(formatSignedInt(value))
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(dehaze = value / 100f) }
+            }
+        }
+        binding.sliderSplitShadowHue.addOnChangeListener { _, value, _ ->
+            binding.tvSplitShadowHueValue.setText(value.roundToInt().toString())
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(splitShadowHue = value) }
+            }
+        }
+        binding.sliderSplitShadowSat.addOnChangeListener { _, value, _ ->
+            binding.tvSplitShadowSatValue.setText(value.roundToInt().toString())
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(splitShadowSat = value / 100f) }
+            }
+        }
+        binding.sliderSplitHighlightHue.addOnChangeListener { _, value, _ ->
+            binding.tvSplitHighlightHueValue.setText(value.roundToInt().toString())
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(splitHighlightHue = value) }
+            }
+        }
+        binding.sliderSplitHighlightSat.addOnChangeListener { _, value, _ ->
+            binding.tvSplitHighlightSatValue.setText(value.roundToInt().toString())
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(splitHighlightSat = value / 100f) }
+            }
+        }
+        binding.sliderSplitBalance.addOnChangeListener { _, value, _ ->
+            binding.tvSplitBalanceValue.setText(formatSignedInt(value))
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(splitBalance = value / 100f) }
+            }
+        }
+        // (The three HSL band sliders are wired in setupGradingControls.)
+
+        // Tap-label reset for the grading rows.
+        binding.labelWhites.setOnClickListener { binding.sliderWhites.value = 0f }
+        binding.labelBlacks.setOnClickListener { binding.sliderBlacks.value = 0f }
+        binding.labelTint.setOnClickListener { binding.sliderTint.value = 0f }
+        binding.labelVibrance.setOnClickListener { binding.sliderVibrance.value = 0f }
+        binding.labelSaturation.setOnClickListener { binding.sliderSaturation.value = 100f }
+        binding.labelClarity.setOnClickListener { binding.sliderClarity.value = 0f }
+        binding.labelDehaze.setOnClickListener { binding.sliderDehaze.value = 0f }
+        binding.labelSplitShadowHue.setOnClickListener { binding.sliderSplitShadowHue.value = 30f }
+        binding.labelSplitShadowSat.setOnClickListener { binding.sliderSplitShadowSat.value = 0f }
+        binding.labelSplitHighlightHue.setOnClickListener { binding.sliderSplitHighlightHue.value = 210f }
+        binding.labelSplitHighlightSat.setOnClickListener { binding.sliderSplitHighlightSat.value = 0f }
+        binding.labelSplitBalance.setOnClickListener { binding.sliderSplitBalance.value = 0f }
+        binding.labelHslHue.setOnClickListener { binding.sliderHslHue.value = 0f }
+        binding.labelHslSat.setOnClickListener { binding.sliderHslSat.value = 0f }
+        binding.labelHslLum.setOnClickListener { binding.sliderHslLum.value = 0f }
+
+        setupGradingControls()
+        bindEditableValuePills()
+
         setupHardwareExposureControls()
+    }
+
+    /**
+     * Makes every parameter pill typeable: parse -> clamp/snap through the Slider
+     * (single source of truth, so its existing listener refreshes both the pill and
+     * LookParams) -> restore canonical text. No TextWatchers anywhere, so there is
+     * no slider<->text recursion path.
+     */
+    private fun bindEditableValuePills() = with(binding) {
+        val plain: (Float) -> String = { it.roundToInt().toString() }
+        bindEditablePill(tvExposureValue, sliderExposure, suffix = "EV") { formatSigned(it / 10f, 1, "EV") }
+        bindEditablePill(tvBrightnessValue, sliderBrightness, formatter = ::formatSignedInt)
+        bindEditablePill(tvContrastValue, sliderContrast, formatter = plain)
+        bindEditablePill(tvHighlightsValue, sliderHighlights, formatter = ::formatSignedInt)
+        bindEditablePill(tvShadowsValue, sliderShadows, formatter = ::formatSignedInt)
+        bindEditablePill(tvWarmthValue, sliderWarmth, formatter = ::formatSignedInt)
+        bindEditablePill(tvIntensityValue, sliderIntensity, suffix = "%") { "${it.roundToInt()}%" }
+        bindEditablePill(tvGrainValue, sliderGrain, formatter = plain)
+        bindEditablePill(tvHalationValue, sliderHalation, formatter = plain)
+        bindEditablePill(tvVignetteValue, sliderVignette, formatter = plain)
+        bindEditablePill(tvBloomValue, sliderBloom, formatter = plain)
+        bindEditablePill(tvChromaValue, sliderChroma, formatter = plain)
+        bindEditablePill(tvSoftnessValue, sliderSoftness, formatter = plain)
+        bindEditablePill(tvRolloffValue, sliderRolloff, formatter = plain)
+        bindEditablePill(tvGrainSizeValue, sliderGrainSize, suffix = "x") {
+            String.format(Locale.US, "%.1fx", it / 100f)
+        }
+        bindEditablePill(tvFadeValue, sliderFade, formatter = plain)
+        bindEditablePill(tvColorGrainValue, sliderColorGrain, formatter = plain)
+        bindEditablePill(tvLightLeakValue, sliderLightLeak, formatter = plain)
+        bindEditablePill(tvBlackFloorValue, sliderBlackFloor, formatter = plain)
+        // Grading suite pills.
+        bindEditablePill(tvWhitesValue, sliderWhites, formatter = ::formatSignedInt)
+        bindEditablePill(tvBlacksValue, sliderBlacks, formatter = ::formatSignedInt)
+        bindEditablePill(tvTintValue, sliderTint, formatter = ::formatSignedInt)
+        bindEditablePill(tvVibranceValue, sliderVibrance, formatter = ::formatSignedInt)
+        bindEditablePill(tvSaturationValue, sliderSaturation, formatter = plain)
+        bindEditablePill(tvClarityValue, sliderClarity, formatter = ::formatSignedInt)
+        bindEditablePill(tvDehazeValue, sliderDehaze, formatter = ::formatSignedInt)
+        bindEditablePill(tvSplitShadowHueValue, sliderSplitShadowHue, formatter = plain)
+        bindEditablePill(tvSplitShadowSatValue, sliderSplitShadowSat, formatter = plain)
+        bindEditablePill(tvSplitHighlightHueValue, sliderSplitHighlightHue, formatter = plain)
+        bindEditablePill(tvSplitHighlightSatValue, sliderSplitHighlightSat, formatter = plain)
+        bindEditablePill(tvSplitBalanceValue, sliderSplitBalance, formatter = ::formatSignedInt)
+        bindEditablePill(tvHslHueValue, sliderHslHue, formatter = ::formatSignedInt)
+        bindEditablePill(tvHslSatValue, sliderHslSat, formatter = ::formatSignedInt)
+        bindEditablePill(tvHslLumValue, sliderHslLum, formatter = ::formatSignedInt)
+    }
+
+    private fun bindEditablePill(
+        pill: EditText,
+        slider: Slider,
+        suffix: String = "",
+        formatter: (Float) -> String,
+    ) {
+        val commit = {
+            val typed = pill.text.toString().trim()
+                .removeSuffix(suffix)
+                .replace(',', '.')
+                .toFloatOrNull()
+            if (typed != null) {
+                // Slider clamps to range and snaps to stepSize itself; its change
+                // listener then pushes the value to the draft look + viewfinder.
+                slider.value = typed
+            }
+            pill.setText(formatter(slider.value))
+            pill.clearFocus()
+            hideKeyboardFrom(pill)
+        }
+        pill.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                binding.root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                commit()
+                true
+            } else {
+                false
+            }
+        }
+        pill.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) commit() }
+    }
+
+    private fun hideKeyboardFrom(view: View) {
+        val imm = getSystemService(InputMethodManager::class.java)
+        imm?.hideSoftInputFromWindow(view.windowToken, 0)
     }
 
     private enum class ToneParam { EXPOSURE, BRIGHTNESS, CONTRAST, HIGHLIGHTS, SHADOWS, WARMTH }
@@ -517,7 +711,6 @@ class MainActivity : AppCompatActivity() {
         binding.toneTabGroup.visibility = if (tab == 0) View.VISIBLE else View.GONE
         binding.filmTabGroup.visibility = if (tab == 1) View.VISIBLE else View.GONE
         binding.opticsTabGroup.visibility = if (tab == 2) View.VISIBLE else View.GONE
-
         val activeBg = R.drawable.bg_pill_active
         val idleBg = R.drawable.bg_pill_translucent
         val amber = ContextCompat.getColor(this, R.color.phos_accent_amber)
@@ -528,6 +721,290 @@ class MainActivity : AppCompatActivity() {
         binding.tabFilm.setTextColor(if (tab == 1) amber else muted)
         binding.tabOptics.setBackgroundResource(if (tab == 2) activeBg else idleBg)
         binding.tabOptics.setTextColor(if (tab == 2) amber else muted)
+
+        // Sub-segment visibility is governed by the film tab; hide the grading bar
+        // (histogram sampling) whenever the film tab is not front-most.
+        if (tab == 1) selectFilmSubTab(filmSubTab) else applyHistogramEnabled()
+    }
+
+    /**
+     * Inner sub-segment switcher for the FILM/LUT tab: Cube | Curve | Color | HSL.
+     * Only one sub-panel is visible at a time; the main camera UI is untouched.
+     */
+    private fun selectFilmSubTab(sub: Int) {
+        filmSubTab = sub
+        binding.subCubeGroup.visibility = if (sub == 0) View.VISIBLE else View.GONE
+        binding.subCurveGroup.visibility = if ( sub == 1) View.VISIBLE else View.GONE
+        binding.subColorGroup.visibility = if (sub == 2) View.VISIBLE else View.GONE
+        binding.subHslGroup.visibility = if (sub == 3) View.VISIBLE else View.GONE
+
+        val activeBg = R.drawable.bg_pill_active
+        val idleBg = 0
+        val amber = ContextCompat.getColor(this, R.color.phos_accent_amber)
+        val muted = ContextCompat.getColor(this, R.color.phos_text_secondary)
+        binding.segCube.setBackgroundResource(if (sub == 0) activeBg else idleBg)
+        binding.segCube.setTextColor(if (sub == 0) amber else muted)
+        binding.segCurve.setBackgroundResource(if (sub == 1) activeBg else idleBg)
+        binding.segCurve.setTextColor(if (sub == 1) amber else muted)
+        binding.segColor.setBackgroundResource(if (sub == 2) activeBg else idleBg)
+        binding.segColor.setTextColor(if (sub == 2) amber else muted)
+        binding.segHsl.setBackgroundResource(if (sub == 3) activeBg else idleBg)
+        binding.segHsl.setTextColor(if (sub == 3) amber else muted)
+
+        if (sub == 1) pushCurveToView()
+        if (sub == 3) pushHslToSliders()
+        applyHistogramEnabled()
+    }
+
+    /** Histogram readback only runs when the user toggled it on in the CUBE sub-tab. */
+    private fun applyHistogramEnabled() {
+        val active = histogramOn && isEditorOpen && editorTab == 1 && filmSubTab == 0
+        viewfinder.setHistogramEnabled(active)
+        binding.histogramView.visibility = if (active) View.VISIBLE else View.GONE
+    }
+
+    /** Wire the grading sub-segment controls (called once from setupInlineEditor). */
+    private fun setupGradingControls() {
+        binding.segCube.setOnClickListener { selectFilmSubTab(0) }
+        binding.segCurve.setOnClickListener { selectFilmSubTab(1) }
+        binding.segColor.setOnClickListener { selectFilmSubTab(2) }
+        binding.segHsl.setOnClickListener { selectFilmSubTab(3) }
+
+        binding.btnHistogramToggle.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            histogramOn = !histogramOn
+            val amber = ContextCompat.getColor(this, R.color.phos_accent_amber)
+            val muted = ContextCompat.getColor(this, R.color.phos_text_secondary)
+            binding.btnHistogramToggle.setTextColor(if (histogramOn) amber else muted)
+            applyHistogramEnabled()
+        }
+        viewfinder.setHistogramFrameListener { pixels, w, h ->
+            if (histogramOn) binding.histogramView.submitFrame(pixels, w, h)
+        }
+
+        binding.btnResetCube.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            binding.sliderIntensity.value = 100f
+            binding.sliderGrain.value = 8f
+            binding.sliderHalation.value = 15f
+            binding.sliderVignette.value = 18f
+            binding.sliderWhites.value = 0f
+            binding.sliderBlacks.value = 0f
+        }
+
+        // ---- Curve channel tabs ----
+        binding.tabCurveLuma.setOnClickListener { selectCurveChannel(0) }
+        binding.tabCurveRed.setOnClickListener { selectCurveChannel(1) }
+        binding.tabCurveGreen.setOnClickListener { selectCurveChannel(2) }
+        binding.tabCurveBlue.setOnClickListener { selectCurveChannel(3) }
+
+        binding.toneCurveView.onCurveChanged = { points ->
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook {
+                    when (curveChannel) {
+                        0 -> copy(curveLuma = points)
+                        1 -> copy(curveRed = points)
+                        2 -> copy(curveGreen = points)
+                        else -> copy(curveBlue = points)
+                    }
+                }
+            }
+        }
+
+        binding.btnResetCurve.setOnClickListener { resetCurveChannel() }
+
+        // ---- HSL band chips ----
+        buildHslChips()
+        binding.sliderHslHue.addOnChangeListener { _, value, _ -> writeHslBand(0, value / 100f) }
+        binding.sliderHslSat.addOnChangeListener { _, value, _ -> writeHslBand(1, value / 100f) }
+        binding.sliderHslLum.addOnChangeListener { _, value, _ -> writeHslBand(2, value / 100f) }
+        binding.btnResetHsl.setOnClickListener { resetHsl() }
+
+        // ---- Before/After press-hold on the viewfinder (only while the editor is open) ----
+        binding.previewContainer.setOnTouchListener { _, event ->
+            if (!isEditorOpen) return@setOnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    bypassHoldX = event.x
+                    bypassHoldY = event.y
+                    binding.root.postDelayed(activateBypassRunnable, 260L)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (kotlin.math.abs(event.x - bypassHoldX) > 30f ||
+                        kotlin.math.abs(event.y - bypassHoldY) > 30f
+                    ) cancelBypassHold()
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    exitBeforeAfter()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun cancelBypassHold() {
+        binding.root.removeCallbacks(activateBypassRunnable)
+    }
+
+    private fun enterBeforeAfter() {
+        if (!isEditorOpen) return
+        beforeAfterBypass = true
+        viewfinder.setBypassGrading(true)
+        binding.root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        showStatusPill("BEFORE · original", persistent = true)
+    }
+
+    private fun exitBeforeAfter() {
+        cancelBypassHold()
+        if (!beforeAfterBypass) return
+        beforeAfterBypass = false
+        viewfinder.setBypassGrading(false)
+        showStatusPill("AFTER · graded")
+    }
+
+    // ---- Curve channel helpers ----
+
+    private fun selectCurveChannel(channel: Int) {
+        curveChannel = channel
+        binding.root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        val activeBg = R.drawable.bg_pill_active
+        val idleBg = 0
+        val amber = ContextCompat.getColor(this, R.color.phos_accent_amber)
+        val muted = ContextCompat.getColor(this, R.color.phos_text_secondary)
+        binding.tabCurveLuma.setBackgroundResource(if (channel == 0) activeBg else idleBg)
+        binding.tabCurveLuma.setTextColor(if (channel == 0) amber else muted)
+        binding.tabCurveRed.setBackgroundResource(if (channel == 1) activeBg else idleBg)
+        binding.tabCurveRed.setTextColor(if (channel == 1) amber else muted)
+        binding.tabCurveGreen.setBackgroundResource(if (channel == 2) activeBg else idleBg)
+        binding.tabCurveGreen.setTextColor(if (channel == 2) amber else muted)
+        binding.tabCurveBlue.setBackgroundResource(if (channel == 3) activeBg else idleBg)
+        binding.tabCurveBlue.setTextColor(if (channel == 3) amber else muted)
+        pushCurveToView()
+    }
+
+    private fun currentDraftCurvePoints(): FloatArray {
+        val t = draftTemplate ?: activeTemplate ?: return com.phoslit.app.core.LookParams.IDENTITY_CURVE
+        return when (curveChannel) {
+            0 -> t.curveLuma
+            1 -> t.curveRed
+            2 -> t.curveGreen
+            else -> t.curveBlue
+        }
+    }
+
+    private fun pushCurveToView() {
+        isUpdatingSlidersProgrammatically = true
+        binding.toneCurveView.setPoints(currentDraftCurvePoints())
+        isUpdatingSlidersProgrammatically = false
+    }
+
+    private fun resetCurveChannel() {
+        updateDraftLook {
+            when (curveChannel) {
+                0 -> copy(curveLuma = com.phoslit.app.core.LookParams.IDENTITY_CURVE)
+                1 -> copy(curveRed = com.phoslit.app.core.LookParams.IDENTITY_CURVE)
+                2 -> copy(curveGreen = com.phoslit.app.core.LookParams.IDENTITY_CURVE)
+                else -> copy(curveBlue = com.phoslit.app.core.LookParams.IDENTITY_CURVE)
+            }
+        }
+        pushCurveToView()
+    }
+
+    // ---- HSL band helpers ----
+
+    private val hslBandColors = intArrayOf(
+        0xFFFF453A.toInt(), // red
+        0xFFFF9500.toInt(), // orange / amber
+        0xFFFFD60A.toInt(), // yellow
+        0xFF30D158.toInt(), // green
+        0xFF64D2FF.toInt(), // aqua
+        0xFF0A84FF.toInt(), // blue
+        0xFFBF5AF2.toInt(), // purple
+        0xFFFF6482.toInt()  // magenta
+    )
+
+    private val hslChips = ArrayList<TextView>(8)
+
+    private fun buildHslChips() {
+        val row = binding.hslBandRow
+        row.removeAllViews()
+        row.gravity = android.view.Gravity.CENTER_VERTICAL
+        hslChips.clear()
+        val d = resources.displayMetrics.density
+        val size = (22 * d).toInt()
+        for (i in 0 until 8) {
+            val chip = TextView(this)
+            val lp = LinearLayout.LayoutParams(size, size)
+            val side = (4 * d).toInt()
+            lp.marginStart = side
+            lp.marginEnd = side
+            chip.layoutParams = lp
+            val dot = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(hslBandColors[i])
+                setStroke(1, 0x26FFFFFF)
+            }
+            chip.background = dot
+            chip.isClickable = true
+            chip.contentDescription = "HSL band $i"
+            chip.setOnClickListener { selectHslBand(i) }
+            hslChips.add(chip)
+            row.addView(chip)
+        }
+        selectHslBand(selectedHslBand)
+    }
+
+    private fun selectHslBand(band: Int) {
+        selectedHslBand = band
+        for (i in hslChips.indices) {
+            hslChips[i].alpha = if (i == band) 1f else 0.35f
+            hslChips[i].scaleX = if (i == band) 1.18f else 1f
+            hslChips[i].scaleY = if (i == band) 1.18f else 1f
+        }
+        pushHslToSliders()
+    }
+
+    private fun pushHslToSliders() {
+        val t = draftTemplate ?: activeTemplate ?: return
+        isUpdatingSlidersProgrammatically = true
+        val hue = t.hslHue.getOrElse(selectedHslBand) { 0f } * 100f
+        val sat = t.hslSat.getOrElse(selectedHslBand) { 0f } * 100f
+        val lum = t.hslLum.getOrElse(selectedHslBand) { 0f } * 100f
+        binding.sliderHslHue.value = hue.roundToInt().coerceIn(-100, 100).toFloat()
+        binding.sliderHslSat.value = sat.roundToInt().coerceIn(-100, 100).toFloat()
+        binding.sliderHslLum.value = lum.roundToInt().coerceIn(-100, 100).toFloat()
+        binding.tvHslHueValue.setText(formatSignedInt(binding.sliderHslHue.value))
+        binding.tvHslSatValue.setText(formatSignedInt(binding.sliderHslSat.value))
+        binding.tvHslLumValue.setText(formatSignedInt(binding.sliderHslLum.value))
+        isUpdatingSlidersProgrammatically = false
+    }
+
+    private fun writeHslBand(which: Int, value: Float) {
+        if (isUpdatingSlidersProgrammatically) return
+        updateDraftLook {
+            when (which) {
+                0 -> copy(hslHue = putBand(hslHue, value))
+                1 -> copy(hslSat = putBand(hslSat, value))
+                else -> copy(hslLum = putBand(hslLum, value))
+            }
+        }
+    }
+
+    private fun putBand(band: FloatArray, value: Float): FloatArray =
+        band.copyOf().also { it[selectedHslBand.coerceIn(0, 7)] = value }
+
+    private fun resetHsl() {
+        updateDraftLook {
+            copy(
+                hslHue = FloatArray(8),
+                hslSat = FloatArray(8),
+                hslLum = FloatArray(8)
+            )
+        }
+        pushHslToSliders()
     }
 
     private fun setupHardwareExposureControls() {
@@ -686,10 +1163,10 @@ class MainActivity : AppCompatActivity() {
         binding.sliderGrain.value = (template.grain * 100f).roundToInt().toFloat().coerceIn(0f, 40f)
         binding.sliderHalation.value = (template.halation * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
         binding.sliderVignette.value = (template.vignette * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
-        binding.tvIntensityValue.text = "${binding.sliderIntensity.value.roundToInt()}%"
-        binding.tvGrainValue.text = binding.sliderGrain.value.roundToInt().toString()
-        binding.tvHalationValue.text = binding.sliderHalation.value.roundToInt().toString()
-        binding.tvVignetteValue.text = binding.sliderVignette.value.roundToInt().toString()
+        binding.tvIntensityValue.setText("${binding.sliderIntensity.value.roundToInt()}%")
+        binding.tvGrainValue.setText(binding.sliderGrain.value.roundToInt().toString())
+        binding.tvHalationValue.setText(binding.sliderHalation.value.roundToInt().toString())
+        binding.tvVignetteValue.setText(binding.sliderVignette.value.roundToInt().toString())
         // Tone
         binding.sliderExposure.value = (template.exposureEv * 10f).roundToInt().toFloat().coerceIn(-20f, 20f)
         binding.sliderBrightness.value = (template.brightness * 100f).roundToInt().toFloat().coerceIn(-50f, 50f)
@@ -697,12 +1174,12 @@ class MainActivity : AppCompatActivity() {
         binding.sliderHighlights.value = (template.highlights * 100f).roundToInt().toFloat().coerceIn(-100f, 100f)
         binding.sliderShadows.value = (template.shadows * 100f).roundToInt().toFloat().coerceIn(-100f, 100f)
         binding.sliderWarmth.value = (template.warmth * 100f).roundToInt().toFloat().coerceIn(-100f, 100f)
-        binding.tvExposureValue.text = formatSigned(binding.sliderExposure.value / 10f, 1, "EV")
-        binding.tvBrightnessValue.text = formatSignedInt(binding.sliderBrightness.value)
-        binding.tvContrastValue.text = binding.sliderContrast.value.roundToInt().toString()
-        binding.tvHighlightsValue.text = formatSignedInt(binding.sliderHighlights.value)
-        binding.tvShadowsValue.text = formatSignedInt(binding.sliderShadows.value)
-        binding.tvWarmthValue.text = formatSignedInt(binding.sliderWarmth.value)
+        binding.tvExposureValue.setText(formatSigned(binding.sliderExposure.value / 10f, 1, "EV"))
+        binding.tvBrightnessValue.setText(formatSignedInt(binding.sliderBrightness.value))
+        binding.tvContrastValue.setText(binding.sliderContrast.value.roundToInt().toString())
+        binding.tvHighlightsValue.setText(formatSignedInt(binding.sliderHighlights.value))
+        binding.tvShadowsValue.setText(formatSignedInt(binding.sliderShadows.value))
+        binding.tvWarmthValue.setText(formatSignedInt(binding.sliderWarmth.value))
         // Optics
         binding.sliderBloom.value = (template.bloom * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
         binding.sliderChroma.value = (template.chromaAberration * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
@@ -713,21 +1190,57 @@ class MainActivity : AppCompatActivity() {
         binding.sliderColorGrain.value = (template.colorGrain * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
         binding.sliderLightLeak.value = (template.lightLeak * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
         binding.sliderBlackFloor.value = (template.blackFloor * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
-        binding.tvBloomValue.text = binding.sliderBloom.value.roundToInt().toString()
-        binding.tvChromaValue.text = binding.sliderChroma.value.roundToInt().toString()
-        binding.tvGrainSizeValue.text = String.format(Locale.US, "%.1fx", binding.sliderGrainSize.value / 100f)
-        binding.tvFadeValue.text = binding.sliderFade.value.roundToInt().toString()
-        binding.tvSoftnessValue.text = binding.sliderSoftness.value.roundToInt().toString()
-        binding.tvRolloffValue.text = binding.sliderRolloff.value.roundToInt().toString()
-        binding.tvColorGrainValue.text = binding.sliderColorGrain.value.roundToInt().toString()
-        binding.tvLightLeakValue.text = binding.sliderLightLeak.value.roundToInt().toString()
-        binding.tvBlackFloorValue.text = binding.sliderBlackFloor.value.roundToInt().toString()
+        binding.tvBloomValue.setText(binding.sliderBloom.value.roundToInt().toString())
+        binding.tvChromaValue.setText(binding.sliderChroma.value.roundToInt().toString())
+        binding.tvGrainSizeValue.setText(String.format(Locale.US, "%.1fx", binding.sliderGrainSize.value / 100f))
+        binding.tvFadeValue.setText(binding.sliderFade.value.roundToInt().toString())
+        binding.tvSoftnessValue.setText(binding.sliderSoftness.value.roundToInt().toString())
+        binding.tvRolloffValue.setText(binding.sliderRolloff.value.roundToInt().toString())
+        binding.tvColorGrainValue.setText(binding.sliderColorGrain.value.roundToInt().toString())
+        binding.tvLightLeakValue.setText(binding.sliderLightLeak.value.roundToInt().toString())
+        binding.tvBlackFloorValue.setText(binding.sliderBlackFloor.value.roundToInt().toString())
+        syncGradingUi(template)
         isUpdatingSlidersProgrammatically = false
 
         // Reset to the TONE tab each time the editor opens.
         selectEditorTab(0)
 
         showDock(editor = true)
+    }
+
+    /** Push the template's grading-suite fields into the LUT-tab sub-segment UI. */
+    private fun syncGradingUi(t: FilmTemplate) {
+        // Cube sub-tab: whites / blacks.
+        binding.sliderWhites.value = (t.whites * 100f).roundToInt().toFloat().coerceIn(-100f, 100f)
+        binding.sliderBlacks.value = (t.blacks * 100f).roundToInt().toFloat().coerceIn(-100f, 100f)
+        binding.tvWhitesValue.setText(formatSignedInt(binding.sliderWhites.value))
+        binding.tvBlacksValue.setText(formatSignedInt(binding.sliderBlacks.value))
+        // Color sub-tab.
+        binding.sliderTint.value = (t.tint * 100f).roundToInt().toFloat().coerceIn(-100f, 100f)
+        binding.sliderVibrance.value = (t.vibrance * 100f).roundToInt().toFloat().coerceIn(-100f, 100f)
+        binding.sliderSaturation.value = (t.saturation * 100f).roundToInt().toFloat().coerceIn(0f, 200f)
+        binding.sliderClarity.value = (t.clarity * 100f).roundToInt().toFloat().coerceIn(-100f, 100f)
+        binding.sliderDehaze.value = (t.dehaze * 100f).roundToInt().toFloat().coerceIn(-100f, 100f)
+        binding.tvTintValue.setText(formatSignedInt(binding.sliderTint.value))
+        binding.tvVibranceValue.setText(formatSignedInt(binding.sliderVibrance.value))
+        binding.tvSaturationValue.setText(binding.sliderSaturation.value.roundToInt().toString())
+        binding.tvClarityValue.setText(formatSignedInt(binding.sliderClarity.value))
+        binding.tvDehazeValue.setText(formatSignedInt(binding.sliderDehaze.value))
+        binding.sliderSplitShadowHue.value = t.splitShadowHue.roundToInt().toFloat().coerceIn(0f, 360f)
+        binding.sliderSplitShadowSat.value = (t.splitShadowSat * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
+        binding.sliderSplitHighlightHue.value = t.splitHighlightHue.roundToInt().toFloat().coerceIn(0f, 360f)
+        binding.sliderSplitHighlightSat.value = (t.splitHighlightSat * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
+        binding.sliderSplitBalance.value = (t.splitBalance * 100f).roundToInt().toFloat().coerceIn(-100f, 100f)
+        binding.tvSplitShadowHueValue.setText(binding.sliderSplitShadowHue.value.roundToInt().toString())
+        binding.tvSplitShadowSatValue.setText(binding.sliderSplitShadowSat.value.roundToInt().toString())
+        binding.tvSplitHighlightHueValue.setText(binding.sliderSplitHighlightHue.value.roundToInt().toString())
+        binding.tvSplitHighlightSatValue.setText(binding.sliderSplitHighlightSat.value.roundToInt().toString())
+        binding.tvSplitBalanceValue.setText(formatSignedInt(binding.sliderSplitBalance.value))
+        // Curve + HSL editors.
+        pushCurveToView()
+        pushHslToSliders()
+        // Open at the CUBE sub-segment with the histogram stopped.
+        selectFilmSubTab(0)
     }
 
     /**
@@ -863,6 +1376,10 @@ class MainActivity : AppCompatActivity() {
     private fun closeInlineEditor(discardChanges: Boolean) {
         isEditorOpen = false
         draftTemplate = null
+        cancelBypassHold()
+        exitBeforeAfter()
+        histogramOn = false
+        applyHistogramEnabled()
         showDock(editor = false)
         if (discardChanges) {
             activeTemplate?.let { applyTemplateToViewfinder(it) }

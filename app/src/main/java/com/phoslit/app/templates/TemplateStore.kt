@@ -46,8 +46,39 @@ data class FilmTemplate(
     val highlightRolloff: Float = 0.0f,
     val colorGrain: Float = 0.0f,
     val lightLeak: Float = 0.0f,
-    val blackFloor: Float = 0.0f
+    val blackFloor: Float = 0.0f,
+    // Lightroom-style grading suite (LUT-tab sub-segments). Defaults are neutral.
+    val whites: Float = 0.0f,
+    val blacks: Float = 0.0f,
+    val tint: Float = 0.0f,
+    val vibrance: Float = 0.0f,
+    val saturation: Float = 1.0f,
+    val clarity: Float = 0.0f,
+    val dehaze: Float = 0.0f,
+    val splitShadowHue: Float = 30.0f,
+    val splitShadowSat: Float = 0.0f,
+    val splitHighlightHue: Float = 210.0f,
+    val splitHighlightSat: Float = 0.0f,
+    val splitBalance: Float = 0.0f,
+    val hslHue: FloatArray = FloatArray(LookParams.HSL_BANDS),
+    val hslSat: FloatArray = FloatArray(LookParams.HSL_BANDS),
+    val hslLum: FloatArray = FloatArray(LookParams.HSL_BANDS),
+    val curveLuma: FloatArray = LookParams.IDENTITY_CURVE,
+    val curveRed: FloatArray = LookParams.IDENTITY_CURVE,
+    val curveGreen: FloatArray = LookParams.IDENTITY_CURVE,
+    val curveBlue: FloatArray = LookParams.IDENTITY_CURVE
 ) {
+    /** True while every grading-suite field sits at its neutral value. */
+    fun isGradingNeutral(): Boolean =
+        whites == 0f && blacks == 0f && tint == 0f && vibrance == 0f &&
+            saturation == 1f && clarity == 0f && dehaze == 0f &&
+            splitShadowSat == 0f && splitHighlightSat == 0f &&
+            hslHue.all { it == 0f } && hslSat.all { it == 0f } && hslLum.all { it == 0f } &&
+            com.phoslit.app.core.ToneCurveMath.isIdentity(curveLuma) &&
+            com.phoslit.app.core.ToneCurveMath.isIdentity(curveRed) &&
+            com.phoslit.app.core.ToneCurveMath.isIdentity(curveGreen) &&
+            com.phoslit.app.core.ToneCurveMath.isIdentity(curveBlue)
+
     fun toLookParams(): LookParams = LookParams(
         lutFileName = lutFileName,
         intensity = intensity,
@@ -68,7 +99,26 @@ data class FilmTemplate(
         highlightRolloff = highlightRolloff,
         colorGrain = colorGrain,
         lightLeak = lightLeak,
-        blackFloor = blackFloor
+        blackFloor = blackFloor,
+        whites = whites,
+        blacks = blacks,
+        tint = tint,
+        vibrance = vibrance,
+        saturation = saturation,
+        clarity = clarity,
+        dehaze = dehaze,
+        splitShadowHue = splitShadowHue,
+        splitShadowSat = splitShadowSat,
+        splitHighlightHue = splitHighlightHue,
+        splitHighlightSat = splitHighlightSat,
+        splitBalance = splitBalance,
+        hslHue = hslHue,
+        hslSat = hslSat,
+        hslLum = hslLum,
+        curveLuma = curveLuma,
+        curveRed = curveRed,
+        curveGreen = curveGreen,
+        curveBlue = curveBlue
     ).clamped()
 }
 
@@ -120,7 +170,26 @@ class TemplateStore(context: Context) {
                         highlightRolloff = obj.optDouble("highlightRolloff", 0.0).toFloat().coerceIn(0f, 1f),
                         colorGrain = obj.optDouble("colorGrain", 0.0).toFloat().coerceIn(0f, 1f),
                         lightLeak = obj.optDouble("lightLeak", 0.0).toFloat().coerceIn(0f, 1f),
-                        blackFloor = obj.optDouble("blackFloor", 0.0).toFloat().coerceIn(0f, 1f)
+                        blackFloor = obj.optDouble("blackFloor", 0.0).toFloat().coerceIn(0f, 1f),
+                        whites = obj.optDouble("whites", 0.0).toFloat().coerceIn(-1f, 1f),
+                        blacks = obj.optDouble("blacks", 0.0).toFloat().coerceIn(-1f, 1f),
+                        tint = obj.optDouble("tint", 0.0).toFloat().coerceIn(-1f, 1f),
+                        vibrance = obj.optDouble("vibrance", 0.0).toFloat().coerceIn(-1f, 1f),
+                        saturation = obj.optDouble("saturation", 1.0).toFloat().coerceIn(0f, 2f),
+                        clarity = obj.optDouble("clarity", 0.0).toFloat().coerceIn(-1f, 1f),
+                        dehaze = obj.optDouble("dehaze", 0.0).toFloat().coerceIn(-1f, 1f),
+                        splitShadowHue = obj.optDouble("splitShadowHue", 30.0).toFloat().coerceIn(0f, 360f),
+                        splitShadowSat = obj.optDouble("splitShadowSat", 0.0).toFloat().coerceIn(0f, 1f),
+                        splitHighlightHue = obj.optDouble("splitHighlightHue", 210.0).toFloat().coerceIn(0f, 360f),
+                        splitHighlightSat = obj.optDouble("splitHighlightSat", 0.0).toFloat().coerceIn(0f, 1f),
+                        splitBalance = obj.optDouble("splitBalance", 0.0).toFloat().coerceIn(-1f, 1f),
+                        hslHue = optBandArray(obj, "hslHue"),
+                        hslSat = optBandArray(obj, "hslSat"),
+                        hslLum = optBandArray(obj, "hslLum"),
+                        curveLuma = optCurve(obj, "curveLuma"),
+                        curveRed = optCurve(obj, "curveRed"),
+                        curveGreen = optCurve(obj, "curveGreen"),
+                        curveBlue = optCurve(obj, "curveBlue")
                     )
                 )
             }
@@ -206,6 +275,25 @@ class TemplateStore(context: Context) {
                     put("colorGrain", t.colorGrain.toDouble())
                     put("lightLeak", t.lightLeak.toDouble())
                     put("blackFloor", t.blackFloor.toDouble())
+                    put("whites", t.whites.toDouble())
+                    put("blacks", t.blacks.toDouble())
+                    put("tint", t.tint.toDouble())
+                    put("vibrance", t.vibrance.toDouble())
+                    put("saturation", t.saturation.toDouble())
+                    put("clarity", t.clarity.toDouble())
+                    put("dehaze", t.dehaze.toDouble())
+                    put("splitShadowHue", t.splitShadowHue.toDouble())
+                    put("splitShadowSat", t.splitShadowSat.toDouble())
+                    put("splitHighlightHue", t.splitHighlightHue.toDouble())
+                    put("splitHighlightSat", t.splitHighlightSat.toDouble())
+                    put("splitBalance", t.splitBalance.toDouble())
+                    put("hslHue", jsonArrayFrom(t.hslHue))
+                    put("hslSat", jsonArrayFrom(t.hslSat))
+                    put("hslLum", jsonArrayFrom(t.hslLum))
+                    put("curveLuma", jsonArrayFrom(t.curveLuma))
+                    put("curveRed", jsonArrayFrom(t.curveRed))
+                    put("curveGreen", jsonArrayFrom(t.curveGreen))
+                    put("curveBlue", jsonArrayFrom(t.curveBlue))
                 }
             )
         }
@@ -248,6 +336,27 @@ class TemplateStore(context: Context) {
             grainSize = 1.0f,
             fade = 0.0f
         )
+    }
+
+    private fun jsonArrayFrom(values: FloatArray): JSONArray =
+        JSONArray().apply { for (v in values) put(v.toDouble()) }
+
+    /** Eight HSL band values, missing/short entries default to 0 (neutral). */
+    private fun optBandArray(obj: JSONObject, key: String): FloatArray {
+        val out = FloatArray(LookParams.HSL_BANDS)
+        val arr = obj.optJSONArray(key) ?: return out
+        for (i in 0 until minOf(arr.length(), out.size)) {
+            out[i] = arr.optDouble(i, 0.0).toFloat().coerceIn(-1f, 1f)
+        }
+        return out
+    }
+
+    /** Flat [x0,y0,x1,y1,...] curve points, sanitized through ToneCurveMath. */
+    private fun optCurve(obj: JSONObject, key: String): FloatArray {
+        val arr = obj.optJSONArray(key) ?: return LookParams.IDENTITY_CURVE
+        if (arr.length() < 4 || arr.length() % 2 != 0) return LookParams.IDENTITY_CURVE
+        val flat = FloatArray(arr.length()) { arr.optDouble(it, 0.0).toFloat() }
+        return com.phoslit.app.core.ToneCurveMath.sanitize(flat)
     }
 
     fun saveLutBytes(displayName: String, bytes: ByteArray): String {

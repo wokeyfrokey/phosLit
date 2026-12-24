@@ -2,6 +2,7 @@ package com.phoslit.app
 
 import com.phoslit.app.core.CubeLut
 import com.phoslit.app.core.LookParams
+import com.phoslit.app.core.ToneCurveMath
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.max
@@ -30,6 +31,35 @@ object FilmMath {
     }
 
     fun luma(c: FloatArray): Float = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]
+
+    /** GLSL rgbHue: degrees 0..360, or -1 for achromatic pixels. */
+    fun rgbHue(c: FloatArray): Float {
+        val mx = max(c[0], max(c[1], c[2]))
+        val mn = min(c[0], min(c[1], c[2]))
+        val d = mx - mn
+        if (d < 1e-5f) return -1f
+        val h = when (mx) {
+            c[0] -> ((c[1] - c[2]) / d).let { if (it < 0) it + 6 else it }
+            c[1] -> (c[2] - c[0]) / d + 2f
+            else -> (c[0] - c[1]) / d + 4f
+        }
+        return h * 60f
+    }
+
+    /** GLSL hueToRgb (unit rgb hex cone at hue degrees; 0=red, matches rgbHue). */
+    fun hueToRgb(hueDeg: Float): FloatArray {
+        val base = floatArrayOf(0f, 4f, 2f)
+        val k = FloatArray(3) { mod(base[it] + hueDeg / 60f, 6f) }
+        return FloatArray(3) { kotlin.math.abs(k[it] - 3f) - 1f }
+            .map { it.coerceIn(0f, 1f) }
+            .toFloatArray()
+    }
+
+    /** GLSL hsv2rgb: hue degrees, sat 0..1, val 0..1. */
+    fun hsv2rgb(hsv: FloatArray): FloatArray {
+        val rgb = hueToRgb(hsv[0])
+        return FloatArray(3) { hsv[2] * (1f + (rgb[it] - 1f) * hsv[1]) }
+    }
 
     /** GLSL hash12, mirrored exactly (p3 = fract(vec3(p.xyx) * 0.1031)). */
     fun hash12(px: Float, py: Float): Float {
@@ -89,12 +119,58 @@ object FilmMath {
         c[0] += l.brightness; c[1] += l.brightness; c[2] += l.brightness
         c[0] *= 1f + l.warmth * 0.15f
         c[2] *= 1f - l.warmth * 0.15f
+        if (kotlin.math.abs(l.tint) > 0.001f) {
+            c[0] *= 1f + l.tint * 0.07f
+            c[2] *= 1f + l.tint * 0.07f
+            c[1] *= 1f - l.tint * 0.14f
+        }
         for (i in 0..2) c[i] = (c[i] - 0.5f) * l.contrast + 0.5f
         val toneLuma = luma(floatArrayOf(c[0].coerceIn(0f, 1f), c[1].coerceIn(0f, 1f), c[2].coerceIn(0f, 1f)))
         val hiMask = smooth(0.5f, 1.0f, toneLuma)
         val shMask = 1f - smooth(0f, 0.5f, toneLuma)
         val toneBoost = l.highlights * 0.35f * hiMask + l.shadows * 0.45f * shMask
         for (i in 0..2) c[i] = (c[i] * (1f + toneBoost)).coerceIn(0f, 1f)
+
+        // 2a) Whites / Blacks (masked additive, beyond Highlights/Shadows).
+        if (kotlin.math.abs(l.whites) > 0.001f) {
+            val wAdd = l.whites * 0.35f * smooth(0.5f, 1.0f, toneLuma)
+            for (i in 0..2) c[i] += wAdd
+        }
+        if (kotlin.math.abs(l.blacks) > 0.001f) {
+            val wbLuma = luma(floatArrayOf(c[0].coerceIn(0f, 1f), c[1].coerceIn(0f, 1f), c[2].coerceIn(0f, 1f)))
+            val bAdd = l.blacks * 0.35f * (1f - smooth(0f, 0.5f, wbLuma))
+            for (i in 0..2) c[i] += bAdd
+        }
+        // Shader leaves whites/blacks unclamped here; the next active stage clamps.
+
+        // 2a') Dehaze: veil lift/crush on the low-luma band.
+        if (kotlin.math.abs(l.dehaze) > 0.001f) {
+            val dhLuma = luma(c)
+            val veil = 1f - smooth(0f, 0.65f, dhLuma)
+            for (i in 0..2) {
+                c[i] = (c[i] * (1f + l.dehaze * 0.25f * veil) - l.dehaze * 0.10f * veil).coerceIn(0f, 1f)
+            }
+        }
+
+        // 2a'') Clarity mirrors the (color - lowFreq) detail gain; the same uniform-field
+        //       approximation as the glow header makes lowFreq == color, so it is a
+        //       documented no-op for flat synthetic ramps and intentionally skipped.
+
+        // 2b) Tone curves: per-channel splines first, then the luma curve as a
+        //     hue-preserving gain (linear ramp sampling == spline evaluation here).
+        if (!l.isCurveIdentity()) {
+            val pR = ToneCurveMath.sanitize(l.curveRed)
+            val pG = ToneCurveMath.sanitize(l.curveGreen)
+            val pB = ToneCurveMath.sanitize(l.curveBlue)
+            val pL = ToneCurveMath.sanitize(l.curveLuma)
+            c[0] = ToneCurveMath.evaluate(pR, c[0])
+            c[1] = ToneCurveMath.evaluate(pG, c[1])
+            c[2] = ToneCurveMath.evaluate(pB, c[2])
+            val curLuma = max(luma(c), 1e-4f)
+            val curvedLuma = ToneCurveMath.evaluate(pL, curLuma)
+            val gain = curvedLuma / curLuma
+            for (i in 0..2) c[i] = (c[i] * gain).coerceIn(0f, 1f)
+        }
 
         // 3) Glow (uniform-field approximation of the blurred threshold).
         if (l.halation > 0.001f || l.bloom > 0.001f) {
@@ -127,6 +203,73 @@ object FilmMath {
         if (lut != null) {
             val graded = sampleLut(lut, c)
             for (i in 0..2) c[i] = c[i] + (graded[i] - c[i]) * l.intensity
+        }
+
+        // 4b) Color suite AFTER the LUT (mirrors the shader stage order exactly).
+        if (kotlin.math.abs(l.vibrance) > 0.001f) {
+            val mx = max(c[0], max(c[1], c[2]))
+            val mn = min(c[0], min(c[1], c[2]))
+            val sat = mx - mn
+            val vibLuma = luma(floatArrayOf(c[0].coerceIn(0f, 1f), c[1].coerceIn(0f, 1f), c[2].coerceIn(0f, 1f)))
+            val hue = rgbHue(c)
+            val skin = (1f - smooth(0f, 26f, kotlin.math.abs(hue - 28f))) *
+                smooth(0.08f, 0.20f, sat) * (1f - smooth(0.45f, 0.75f, sat))
+            val gain = l.vibrance * (1f - smooth(0.1f, 0.6f, sat) * 0.85f) * (1f - 0.55f * skin)
+            val mul = (1f + gain).coerceIn(0f, 2.2f)
+            for (i in 0..2) c[i] = vibLuma + (c[i] - vibLuma) * mul
+        }
+
+        if (kotlin.math.abs(l.saturation - 1f) > 0.001f) {
+            val satLuma = luma(floatArrayOf(c[0].coerceIn(0f, 1f), c[1].coerceIn(0f, 1f), c[2].coerceIn(0f, 1f)))
+            for (i in 0..2) c[i] = satLuma + (c[i] - satLuma) * l.saturation
+        }
+
+        if (!l.isHslNeutral()) {
+            val hue = rgbHue(c)
+            if (hue >= 0f) {
+                val mx = max(c[0], max(c[1], c[2]))
+                val mn = min(c[0], min(c[1], c[2]))
+                val chroma = mx - mn
+                var hueShift = 0f
+                var satMul = 1f
+                var valAdd = 0f
+                for (i in 0 until 8) {
+                    val center = i * 45f
+                    var dist = kotlin.math.abs(hue - center)
+                    dist = min(dist, 360f - dist)
+                    val w = 1f - smooth(15f, 37.5f, dist)
+                    hueShift += l.hslHue.getOrElse(i) { 0f } * 30f * w
+                    satMul += l.hslSat.getOrElse(i) { 0f } * w
+                    valAdd += l.hslLum.getOrElse(i) { 0f } * 0.30f * w
+                }
+                val s = chroma / max(mx, 1e-4f)
+                val v = mx
+                val newHue = mod(hue + hueShift, 360f)
+                val newS = (s * satMul.coerceIn(0f, 2.5f)).coerceIn(0f, 1f)
+                val newV = (v * (1f + valAdd)).coerceIn(0f, 1f)
+                val rgb = hsv2rgb(floatArrayOf(newHue, newS, newV))
+                c[0] = rgb[0]; c[1] = rgb[1]; c[2] = rgb[2]
+            }
+        }
+
+        if (!l.isSplitNeutral()) {
+            val splitLuma = luma(floatArrayOf(c[0].coerceIn(0f, 1f), c[1].coerceIn(0f, 1f), c[2].coerceIn(0f, 1f)))
+            val bal = l.splitBalance * 0.20f
+            val splitShMask = 1f - smooth(0.25f - bal, 0.60f - bal, splitLuma)
+            val splitHiMask = smooth(0.40f + bal, 0.75f + bal, splitLuma)
+            if (l.splitShadowSat > 0.001f) {
+                val tint = hsv2rgb(floatArrayOf(l.splitShadowHue, 1f, 1f))
+                    .let { floatArrayOf(it[0] * l.splitShadowSat, it[1] * l.splitShadowSat, it[2] * l.splitShadowSat) }
+                val cast = tint[0] * 0.2126f + tint[1] * 0.7152f + tint[2] * 0.0722f
+                for (i in 0..2) c[i] += (tint[i] - cast) * splitShMask * 0.55f
+            }
+            if (l.splitHighlightSat > 0.001f) {
+                val tint = hsv2rgb(floatArrayOf(l.splitHighlightHue, 1f, 1f))
+                    .let { floatArrayOf(it[0] * l.splitHighlightSat, it[1] * l.splitHighlightSat, it[2] * l.splitHighlightSat) }
+                val cast = tint[0] * 0.2126f + tint[1] * 0.7152f + tint[2] * 0.0722f
+                for (i in 0..2) c[i] += (tint[i] - cast) * splitHiMask * 0.55f
+            }
+            for (i in 0..2) c[i] = c[i].coerceIn(0f, 1f)
         }
 
         // 5) Organic grain.
@@ -204,4 +347,7 @@ object FilmMath {
     private const val ln2 = 0.6931472f
 
     private fun fract(x: Float): Float = x - floor(x)
+
+    /** GLSL mod(x, y) = x - y * floor(x / y). */
+    private fun mod(x: Float, y: Float): Float = x - y * floor(x / y)
 }

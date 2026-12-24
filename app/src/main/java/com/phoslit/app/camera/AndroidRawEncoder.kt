@@ -12,6 +12,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import com.phoslit.app.core.LookParams
 import com.phoslit.app.core.RawEncoder
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.nio.charset.StandardCharsets
@@ -163,6 +164,26 @@ class AndroidRawEncoder(
                             put("colorGrain", look.colorGrain.toDouble())
                             put("lightLeak", look.lightLeak.toDouble())
                             put("blackFloor", look.blackFloor.toDouble())
+                            // Lightroom-style grading suite recipe.
+                            put("whites", look.whites.toDouble())
+                            put("blacks", look.blacks.toDouble())
+                            put("tint", look.tint.toDouble())
+                            put("vibrance", look.vibrance.toDouble())
+                            put("saturation", look.saturation.toDouble())
+                            put("clarity", look.clarity.toDouble())
+                            put("dehaze", look.dehaze.toDouble())
+                            put("splitShadowHue", look.splitShadowHue.toDouble())
+                            put("splitShadowSat", look.splitShadowSat.toDouble())
+                            put("splitHighlightHue", look.splitHighlightHue.toDouble())
+                            put("splitHighlightSat", look.splitHighlightSat.toDouble())
+                            put("splitBalance", look.splitBalance.toDouble())
+                            put("hslHue", bandJson(look.hslHue))
+                            put("hslSat", bandJson(look.hslSat))
+                            put("hslLum", bandJson(look.hslLum))
+                            put("curveLuma", bandJson(look.curveLuma))
+                            put("curveRed", bandJson(look.curveRed))
+                            put("curveGreen", bandJson(look.curveGreen))
+                            put("curveBlue", bandJson(look.curveBlue))
                         }
                     )
                 } else {
@@ -185,6 +206,12 @@ class AndroidRawEncoder(
             runCatching { resolver.delete(uri, null, null) }
             throw e
         }
+    }
+
+    private fun bandJson(values: FloatArray): JSONArray {
+        val arr = JSONArray()
+        for (v in values) arr.put(v.toDouble())
+        return arr
     }
 
     private fun sensorOrientationToExif(degrees: Int): Int = when ((degrees % 360 + 360) % 360) {

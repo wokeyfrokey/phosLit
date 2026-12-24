@@ -12,4 +12,13 @@ interface ViewfinderRenderer {
     fun onResume()
     fun onPause()
     fun release()
+
+    /** Before/After comparison: true renders the raw camera frame, grading skipped. */
+    fun setBypassGrading(active: Boolean) {}
+
+    /** Live histogram tap-back sampling on/off (only meaningful while the editor is open). */
+    fun setHistogramEnabled(enabled: Boolean) {}
+
+    /** Receives RGBA8 pixels of a small graded frame on the main thread when enabled. */
+    fun setHistogramFrameListener(listener: ((ByteArray, Int, Int) -> Unit)?) {}
 }

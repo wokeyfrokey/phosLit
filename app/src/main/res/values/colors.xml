@@ -14,6 +14,9 @@
     <color name="phos_accent_amber">#FF9F0A</color>
     <color name="phos_accent_amber_dim">#33FF9F0A</color>
     <color name="phos_text_primary">#FFFFFF</color>
+    <color name="phos_text_label">#D1D1D6</color>
+    <color name="phos_track_inactive">#33FFFFFF</color>
+    <color name="phos_halo_amber">#22FF9F0A</color>
     <color name="phos_text_secondary">#A1A1A6</color>
     <color name="phos_text_muted">#636366</color>
     <color name="phos_shutter_inner">#F5F5F7</color>

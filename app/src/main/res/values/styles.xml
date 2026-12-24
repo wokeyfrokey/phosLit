@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!-- ============ Modern preset-editor parameter row ============ -->
+
+    <style name="ParamCard" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:layout_marginTop">10dp</item>
+        <item name="android:background">@drawable/bg_param_card</item>
+        <item name="android:paddingStart">14dp</item>
+        <item name="android:paddingEnd">14dp</item>
+        <item name="android:paddingTop">9dp</item>
+        <item name="android:paddingBottom">4dp</item>
+    </style>
+
+    <style name="ParamHeader" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">horizontal</item>
+        <item name="android:gravity">center_vertical</item>
+    </style>
+
+    <!-- Tap-to-reset label. -->
+    <style name="ParamLabel" parent="">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+        <item name="android:minHeight">28dp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:letterSpacing">0.04</item>
+        <item name="android:textColor">@color/phos_text_label</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <!-- Editable numeric pill (commits on IME Done / focus loss). -->
+    <style name="ValuePill" parent="">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">30dp</item>
+        <item name="android:minWidth">58dp</item>
+        <item name="android:layout_marginStart">10dp</item>
+        <item name="android:background">@drawable/bg_value_pill</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">12dp</item>
+        <item name="android:gravity">center_vertical|end</item>
+        <item name="android:inputType">numberDecimal|numberSigned</item>
+        <item name="android:imeOptions">actionDone</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:maxLength">8</item>
+        <item name="android:includeFontPadding">false</item>
+        <item name="android:fontFamily">monospace</item>
+        <item name="android:fontFeatureSettings">tnum</item>
+        <item name="android:textColor">@color/phos_text_primary</item>
+        <item name="android:textColorHint">@color/phos_text_muted</item>
+        <item name="android:textCursorDrawable">@null</item>
+        <item name="android:textSize">12sp</item>
+    </style>
+
+    <!-- Low-profile capsule track, white thumb, no value bubble. -->
+    <style name="PhosSlider" parent="Widget.Material3.Slider">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">2dp</item>
+        <item name="labelBehavior">gone</item>
+        <item name="thumbColor">@color/phos_text_primary</item>
+        <item name="thumbRadius">7dp</item>
+        <item name="thumbElevation">2dp</item>
+        <item name="haloRadius">12dp</item>
+        <item name="haloColor">@color/phos_halo_amber</item>
+        <item name="trackHeight">3dp</item>
+        <item name="trackColorActive">@color/phos_accent_amber</item>
+        <item name="trackColorInactive">@color/phos_track_inactive</item>
+        <item name="trackInsideCornerSize">1dp</item>
+        <item name="tickColorActive">#00000000</item>
+        <item name="tickColorInactive">#00000000</item>
+    </style>
+
+</resources>

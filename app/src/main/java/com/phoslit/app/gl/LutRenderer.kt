@@ -5,10 +5,13 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.phoslit.app.core.CubeLut
 import com.phoslit.app.core.LookParams
+import com.phoslit.app.core.ToneCurveMath
 import com.phoslit.app.lut.CubeLutParser
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -16,6 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.abs
 import kotlin.math.max
 
 class LutRenderer(
@@ -27,6 +31,23 @@ class LutRenderer(
     private val lutDirty = AtomicBoolean(true)
     private val activeLook = AtomicReference(LookParams())
     private val activeLut = AtomicReference<CubeLut>(CubeLutParser.createIdentity(17))
+
+    /** Before/After comparison: long-press on the viewfinder while the editor is open. */
+    private val bypassGrading = AtomicBoolean(false)
+
+    /** Live histogram sampling (only active while the editor's LUT tab toggle is on). */
+    @Volatile
+    var histogramEnabled = false
+
+    /** Delivered on the main thread: RGBA8 pixels of a small downsampled graded frame. */
+    @Volatile
+    var onHistogramFrame: ((ByteArray, Int, Int) -> Unit)? = null
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var histFrameId = 0
+    private var histFbo = 0
+    private var histTex = 0
+    private var histPixels: ByteBuffer? = null
 
     private var surfaceTexture: SurfaceTexture? = null
     private val stMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
@@ -40,12 +61,26 @@ class LutRenderer(
     private var vboId = 0
     private var cameraTexId = 0
     private var lutTexId = 0
+    private var curveTexId = 0
     private var currentLutSize = 17f
+
+    // 256x1 RGBA8 tone-curve ramp, re-baked (CPU spline) only when points change.
+    private val curveRampBytes = ByteBuffer
+        .allocateDirect(ToneCurveMath.RAMP_SIZE * 4)
+        .order(ByteOrder.nativeOrder())
+    private var lastCurve: Array<FloatArray>? = null
 
     private var fboA = 0
     private var texA = 0
     private var fboB = 0
     private var texB = 0
+    private var fboC = 0
+    private var texC = 0
+    private var fboD = 0
+    private var texD = 0
+
+    // Scratch uniform staging (allocated once, refilled per frame — zero GC on the GL path).
+    private val hslUniform = FloatArray(24)
 
     // Shader programs
     private var thresholdProgram = 0
@@ -55,6 +90,7 @@ class LutRenderer(
     // Cached uniform locations: Pass 1 (threshold)
     private var thresholdTexMatrixLoc = -1
     private var thresholdCameraTexLoc = -1
+    private var thresholdOnLoc = -1
 
     // Cached uniform locations: Pass 2 & 3 (blur)
     private var blurInputTexLoc = -1
@@ -87,6 +123,25 @@ class LutRenderer(
     private var compositeColorGrainLoc = -1
     private var compositeLightLeakLoc = -1
     private var compositeBlackFloorLoc = -1
+    private var compositeWhitesLoc = -1
+    private var compositeBlacksLoc = -1
+    private var compositeTintLoc = -1
+    private var compositeDehazeLoc = -1
+    private var compositeClarityLoc = -1
+    private var compositeLowFreqTexLoc = -1
+    private var compositeCurveTexLoc = -1
+    private var compositeCurveActiveLoc = -1
+    private var compositeVibranceLoc = -1
+    private var compositeSaturationLoc = -1
+    private var compositeHslLoc = -1
+    private var compositeHslActiveLoc = -1
+    private var compositeSplitShadowHueLoc = -1
+    private var compositeSplitShadowSatLoc = -1
+    private var compositeSplitHighlightHueLoc = -1
+    private var compositeSplitHighlightSatLoc = -1
+    private var compositeSplitBalanceLoc = -1
+    private var compositeSplitActiveLoc = -1
+    private var compositeBypassLoc = -1
 
     // Sensor preview buffer dimensions (for uTexelSize in the micro-softness tap).
     @Volatile
@@ -111,6 +166,10 @@ class LutRenderer(
         lutDirty.set(true)
     }
 
+    fun setBypassGrading(active: Boolean) {
+        bypassGrading.set(active)
+    }
+
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         startTimeMs = SystemClock.uptimeMillis()
         GLES30.glClearColor(0f, 0f, 0f, 1f)
@@ -125,8 +184,10 @@ class LutRenderer(
         setupPrograms()
         setupCameraTexture()
         setupLutTexture()
+        setupCurveTexture()
 
         lutDirty.set(true)
+        lastCurve = null
 
         surfaceTexture?.release()
         val st = SurfaceTexture(cameraTexId)
@@ -144,6 +205,7 @@ class LutRenderer(
         fboWidth = max(1, viewWidth / 4)
         fboHeight = max(1, viewHeight / 4)
         recreateQuarterResFbos(fboWidth, fboHeight)
+        setupHistogramTarget()
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -161,9 +223,14 @@ class LutRenderer(
         }
 
         val look = activeLook.get()
+        val bypass = bypassGrading.get()
         // One shared 1/4-res ping-pong blur serves both halation (red-orange) and bloom
         // (neutral diffusion): zero extra FBOs, zero extra passes, skipped when both are off.
-        val runGlowPasses = (look.halation > 0.001f || look.bloom > 0.001f) && fboA != 0 && fboB != 0
+        val runGlowPasses = !bypass &&
+            (look.halation > 0.001f || look.bloom > 0.001f) && fboA != 0 && fboB != 0
+        // Clarity needs an unthresholded low-frequency field: a second ping-pong pair.
+        val runClarityPasses = !bypass &&
+            abs(look.clarity) > 0.001f && fboC != 0 && fboD != 0
 
         GLES30.glBindVertexArray(vaoId)
 
@@ -172,6 +239,7 @@ class LutRenderer(
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboA)
             GLES30.glViewport(0, 0, fboWidth, fboHeight)
             GLES30.glUseProgram(thresholdProgram)
+            GLES30.glUniform1f(thresholdOnLoc, 1f)
             GLES30.glUniformMatrix4fv(thresholdTexMatrixLoc, 1, false, stMatrix, 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexId)
@@ -196,6 +264,36 @@ class LutRenderer(
             GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
         }
 
+        if (runClarityPasses) {
+            // Pass 1c: full-frame 1/4-res downsample (threshold off) -> fboC
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboC)
+            GLES30.glViewport(0, 0, fboWidth, fboHeight)
+            GLES30.glUseProgram(thresholdProgram)
+            GLES30.glUniform1f(thresholdOnLoc, 0f)
+            GLES30.glUniformMatrix4fv(thresholdTexMatrixLoc, 1, false, stMatrix, 0)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexId)
+            GLES30.glUniform1i(thresholdCameraTexLoc, 0)
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+
+            // Pass 2c: horizontal blur texC -> fboD
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboD)
+            GLES30.glUseProgram(blurProgram)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texC)
+            GLES30.glUniform1i(blurInputTexLoc, 0)
+            GLES30.glUniform2f(blurTexelStepLoc, 1.0f / fboWidth.toFloat(), 0.0f)
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+
+            // Pass 3c: vertical blur texD -> fboC (final low-frequency field lives in texC)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboC)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texD)
+            GLES30.glUniform1i(blurInputTexLoc, 0)
+            GLES30.glUniform2f(blurTexelStepLoc, 0.0f, 1.0f / fboHeight.toFloat())
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        }
+
         // Pass 4: Full-res composite (halation -> 3D LUT -> grain -> radial vignette)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, viewWidth, viewHeight)
@@ -215,6 +313,16 @@ class LutRenderer(
         GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTexId)
         GLES30.glUniform1i(compositeLutTexLoc, 2)
+
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texC)
+        GLES30.glUniform1i(compositeLowFreqTexLoc, 3)
+
+        if (maybeUploadCurveRamp(look)) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE4)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, curveTexId)
+            GLES30.glUniform1i(compositeCurveTexLoc, 4)
+        }
 
         val elapsedSec = ((SystemClock.uptimeMillis() - startTimeMs) % 60_000L) / 1000.0f
         GLES30.glUniform1f(compositeLutSizeLoc, currentLutSize)
@@ -242,9 +350,108 @@ class LutRenderer(
         GLES30.glUniform1f(compositeColorGrainLoc, look.colorGrain.coerceIn(0f, 1f))
         GLES30.glUniform1f(compositeLightLeakLoc, look.lightLeak.coerceIn(0f, 1f))
         GLES30.glUniform1f(compositeBlackFloorLoc, look.blackFloor.coerceIn(0f, 1f))
+        // Lightroom-style grading suite.
+        GLES30.glUniform1f(compositeWhitesLoc, look.whites.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(compositeBlacksLoc, look.blacks.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(compositeTintLoc, look.tint.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(compositeDehazeLoc, look.dehaze.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(compositeClarityLoc, look.clarity.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(compositeCurveActiveLoc, if (look.isCurveIdentity()) 0f else 1f)
+        GLES30.glUniform1f(compositeVibranceLoc, look.vibrance.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(compositeSaturationLoc, look.saturation.coerceIn(0f, 2f))
+        fillHslUniform(look)
+        GLES30.glUniform3fv(compositeHslLoc, 8, hslUniform, 0)
+        GLES30.glUniform1f(compositeHslActiveLoc, if (look.isHslNeutral()) 0f else 1f)
+        GLES30.glUniform1f(compositeSplitShadowHueLoc, look.splitShadowHue.coerceIn(0f, 360f))
+        GLES30.glUniform1f(compositeSplitShadowSatLoc, look.splitShadowSat.coerceIn(0f, 1f))
+        GLES30.glUniform1f(compositeSplitHighlightHueLoc, look.splitHighlightHue.coerceIn(0f, 360f))
+        GLES30.glUniform1f(compositeSplitHighlightSatLoc, look.splitHighlightSat.coerceIn(0f, 1f))
+        GLES30.glUniform1f(compositeSplitBalanceLoc, look.splitBalance.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(compositeSplitActiveLoc, if (look.isSplitNeutral()) 0f else 1f)
+        GLES30.glUniform1f(compositeBypassLoc, if (bypass) 1f else 0f)
 
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+
+        sampleHistogramFrame(vaoBound = true)
         GLES30.glBindVertexArray(0)
+    }
+
+    /** Re-bake + upload the 256x1 curve ramp only when the control points changed. */
+    private fun maybeUploadCurveRamp(look: LookParams): Boolean {
+        if (curveTexId == 0) return false
+        val current = arrayOf(look.curveLuma, look.curveRed, look.curveGreen, look.curveBlue)
+        val last = lastCurve
+        if (last != null && last.size == 4 &&
+            last[0].contentEquals(current[0]) && last[1].contentEquals(current[1]) &&
+            last[2].contentEquals(current[2]) && last[3].contentEquals(current[3])
+        ) {
+            return true
+        }
+        lastCurve = arrayOf(
+            current[0].copyOf(), current[1].copyOf(),
+            current[2].copyOf(), current[3].copyOf()
+        )
+        if (look.isCurveIdentity()) return true
+        val bytes = ToneCurveMath.bakeCurveRampBytes(
+            look.curveLuma, look.curveRed, look.curveGreen, look.curveBlue
+        )
+        curveRampBytes.position(0)
+        curveRampBytes.put(bytes)
+        curveRampBytes.position(0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, curveTexId)
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
+        GLES30.glTexSubImage2D(
+            GLES30.GL_TEXTURE_2D, 0, 0, 0, ToneCurveMath.RAMP_SIZE, 1,
+            GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, curveRampBytes
+        )
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        return true
+    }
+
+    /** Stage the 8 HSL bands into the preallocated vec3-array buffer. */
+    private fun fillHslUniform(look: LookParams) {
+        for (i in 0 until 8) {
+            hslUniform[i * 3] = look.hslHue.getOrElse(i) { 0f }.coerceIn(-1f, 1f)
+            hslUniform[i * 3 + 1] = look.hslSat.getOrElse(i) { 0f }.coerceIn(-1f, 1f)
+            hslUniform[i * 3 + 2] = look.hslLum.getOrElse(i) { 0f }.coerceIn(-1f, 1f)
+        }
+    }
+
+    /**
+     * Every ~6th frame, re-run the composite into a tiny FBO and read it back so the
+     * editor's histogram reflects the graded image at ~10 fps. Runs on the GL render
+     * thread; delivery is posted to main. (Called before the VAO is unbound.)
+     */
+    private fun sampleHistogramFrame(vaoBound: Boolean) {
+        if (!histogramEnabled || histFbo == 0) return
+        if (++histFrameId % HIST_SAMPLE_EVERY != 0) return
+        val buffer = histPixels ?: return
+
+        if (!vaoBound) GLES30.glBindVertexArray(vaoId)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, histFbo)
+        GLES30.glViewport(0, 0, HIST_W, HIST_H)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        if (!vaoBound) GLES30.glBindVertexArray(0)
+
+        buffer.position(0)
+        GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 1)
+        GLES30.glReadPixels(0, 0, HIST_W, HIST_H, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buffer)
+        buffer.position(0)
+        val copy = ByteArray(HIST_W * HIST_H * 4)
+        buffer.get(copy)
+        val callback = onHistogramFrame
+        if (callback != null) mainHandler.post { callback(copy, HIST_W, HIST_H) }
+    }
+
+    private fun setupHistogramTarget() {
+        if (histFbo != 0) return
+        val pair = createFboWithTexture(HIST_W, HIST_H)
+        histFbo = pair.first
+        histTex = pair.second
+        histPixels = ByteBuffer
+            .allocateDirect(HIST_W * HIST_H * 4)
+            .order(ByteOrder.nativeOrder())
     }
 
     fun release() {
@@ -300,6 +507,7 @@ class LutRenderer(
         thresholdProgram = linkProgram(CAMERA_VERTEX_SHADER, THRESHOLD_FRAGMENT_SHADER)
         thresholdTexMatrixLoc = GLES30.glGetUniformLocation(thresholdProgram, "uTexMatrix")
         thresholdCameraTexLoc = GLES30.glGetUniformLocation(thresholdProgram, "uCameraTex")
+        thresholdOnLoc = GLES30.glGetUniformLocation(thresholdProgram, "uThresholdOn")
 
         blurProgram = linkProgram(BLUR_VERTEX_SHADER, BLUR_FRAGMENT_SHADER)
         blurInputTexLoc = GLES30.glGetUniformLocation(blurProgram, "uInputTex")
@@ -332,6 +540,25 @@ class LutRenderer(
         compositeColorGrainLoc = GLES30.glGetUniformLocation(compositeProgram, "uColorGrain")
         compositeLightLeakLoc = GLES30.glGetUniformLocation(compositeProgram, "uLightLeak")
         compositeBlackFloorLoc = GLES30.glGetUniformLocation(compositeProgram, "uBlackFloor")
+        compositeWhitesLoc = GLES30.glGetUniformLocation(compositeProgram, "uWhites")
+        compositeBlacksLoc = GLES30.glGetUniformLocation(compositeProgram, "uBlacks")
+        compositeTintLoc = GLES30.glGetUniformLocation(compositeProgram, "uTint")
+        compositeDehazeLoc = GLES30.glGetUniformLocation(compositeProgram, "uDehaze")
+        compositeClarityLoc = GLES30.glGetUniformLocation(compositeProgram, "uClarity")
+        compositeLowFreqTexLoc = GLES30.glGetUniformLocation(compositeProgram, "uLowFreqTex")
+        compositeCurveTexLoc = GLES30.glGetUniformLocation(compositeProgram, "uCurveTex")
+        compositeCurveActiveLoc = GLES30.glGetUniformLocation(compositeProgram, "uCurveActive")
+        compositeVibranceLoc = GLES30.glGetUniformLocation(compositeProgram, "uVibrance")
+        compositeSaturationLoc = GLES30.glGetUniformLocation(compositeProgram, "uSaturation")
+        compositeHslLoc = GLES30.glGetUniformLocation(compositeProgram, "uHsl")
+        compositeHslActiveLoc = GLES30.glGetUniformLocation(compositeProgram, "uHslActive")
+        compositeSplitShadowHueLoc = GLES30.glGetUniformLocation(compositeProgram, "uSplitShadowHue")
+        compositeSplitShadowSatLoc = GLES30.glGetUniformLocation(compositeProgram, "uSplitShadowSat")
+        compositeSplitHighlightHueLoc = GLES30.glGetUniformLocation(compositeProgram, "uSplitHighlightHue")
+        compositeSplitHighlightSatLoc = GLES30.glGetUniformLocation(compositeProgram, "uSplitHighlightSat")
+        compositeSplitBalanceLoc = GLES30.glGetUniformLocation(compositeProgram, "uSplitBalance")
+        compositeSplitActiveLoc = GLES30.glGetUniformLocation(compositeProgram, "uSplitActive")
+        compositeBypassLoc = GLES30.glGetUniformLocation(compositeProgram, "uBeforeAfterBypass")
     }
 
     private fun setupCameraTexture() {
@@ -375,6 +602,23 @@ class LutRenderer(
         GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, 0)
     }
 
+    private fun setupCurveTexture() {
+        val textures = IntArray(1)
+        GLES30.glGenTextures(1, textures, 0)
+        curveTexId = textures[0]
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, curveTexId)
+        GLES30.glTexImage2D(
+            GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8,
+            ToneCurveMath.RAMP_SIZE, 1, 0,
+            GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, curveRampBytes
+        )
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+    }
+
     private fun uploadLutTexture(lut: CubeLut) {
         if (lutTexId == 0) return
         val buffer = lut.data.duplicate()
@@ -407,6 +651,15 @@ class LutRenderer(
         val pairB = createFboWithTexture(width, height)
         fboB = pairB.first
         texB = pairB.second
+
+        // Low-frequency ping-pong pair for the clarity midtone-local-contrast stage.
+        val pairC = createFboWithTexture(width, height)
+        fboC = pairC.first
+        texC = pairC.second
+
+        val pairD = createFboWithTexture(width, height)
+        fboD = pairD.first
+        texD = pairD.second
     }
 
     private fun createFboWithTexture(width: Int, height: Int): Pair<Int, Int> {
@@ -455,14 +708,18 @@ class LutRenderer(
     }
 
     private fun deleteQuarterResFbos() {
-        val fbos = intArrayOf(fboA, fboB).filter { it != 0 }.toIntArray()
+        val fbos = intArrayOf(fboA, fboB, fboC, fboD).filter { it != 0 }.toIntArray()
         if (fbos.isNotEmpty()) GLES30.glDeleteFramebuffers(fbos.size, fbos, 0)
-        val texs = intArrayOf(texA, texB).filter { it != 0 }.toIntArray()
+        val texs = intArrayOf(texA, texB, texC, texD).filter { it != 0 }.toIntArray()
         if (texs.isNotEmpty()) GLES30.glDeleteTextures(texs.size, texs, 0)
         fboA = 0
         texA = 0
         fboB = 0
         texB = 0
+        fboC = 0
+        texC = 0
+        fboD = 0
+        texD = 0
     }
 
     /** Deletes every GL object this renderer owns (safe to call when nothing is created yet). */
@@ -495,6 +752,19 @@ class LutRenderer(
             GLES30.glDeleteTextures(1, intArrayOf(lutTexId), 0)
             lutTexId = 0
         }
+        if (curveTexId != 0) {
+            GLES30.glDeleteTextures(1, intArrayOf(curveTexId), 0)
+            curveTexId = 0
+        }
+        if (histFbo != 0) {
+            GLES30.glDeleteFramebuffers(1, intArrayOf(histFbo), 0)
+            histFbo = 0
+        }
+        if (histTex != 0) {
+            GLES30.glDeleteTextures(1, intArrayOf(histTex), 0)
+            histTex = 0
+        }
+        histPixels = null
         deleteQuarterResFbos()
     }
 
@@ -533,6 +803,9 @@ class LutRenderer(
 
     companion object {
         private const val TAG = "LutRenderer"
+        private const val HIST_W = 96
+        private const val HIST_H = 64
+        private const val HIST_SAMPLE_EVERY = 6
 
         // The OffscreenFilmBaker compiles the *_BAKER_SHADER variants below: same
         // GLSL math block, plain sampler2D camera texture instead of the external
@@ -577,13 +850,19 @@ precision mediump float;
 
 in highp vec2 vCameraUv;
 $cameraSampler
+uniform float uThresholdOn;
 
 out vec4 fragColor;
 
 void main() {
-    // Neutral highlight energy (no tint baked in): Pass 4 tints this buffer
-    // red-orange for halation or leaves it neutral-white for bloom.
+    // One program, two 1/4-res fields: uThresholdOn=1 writes the neutral highlight
+    // energy (Pass 4 tints it red-orange for halation, or leaves it white for bloom);
+    // uThresholdOn=0 writes the full downsampled frame (clarity's low-frequency field).
     vec3 rgb = texture(uCameraTex, vCameraUv).rgb;
+    if (uThresholdOn < 0.5) {
+        fragColor = vec4(rgb, 1.0);
+        return;
+    }
     float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
     vec3 glow = smoothstep(0.72, 1.0, luma) * rgb;
     fragColor = vec4(glow, 1.0);
@@ -655,7 +934,31 @@ uniform float uColorGrain;
 uniform float uLightLeak;
 uniform float uBlackFloor;
 
+// Lightroom-style grading suite (LUT tab: Cube / Curve / Color / HSL). Every stage
+// is guarded by a neutral check, so untouched presets cost zero shader work.
+uniform float uWhites;
+uniform float uBlacks;
+uniform float uTint;
+uniform float uDehaze;
+uniform float uClarity;
+uniform sampler2D uLowFreqTex;
+uniform sampler2D uCurveTex;
+uniform float uCurveActive;
+uniform float uVibrance;
+uniform float uSaturation;
+uniform highp vec3 uHsl[8];
+uniform float uHslActive;
+uniform float uSplitShadowHue;
+uniform float uSplitShadowSat;
+uniform float uSplitHighlightHue;
+uniform float uSplitHighlightSat;
+uniform float uSplitBalance;
+uniform float uSplitActive;
+uniform float uBeforeAfterBypass;
+
 out vec4 fragColor;
+
+const vec3 LUMA_W = vec3(0.2126, 0.7152, 0.0722);
 
 highp float hash12(highp vec2 p) {
     highp vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -663,7 +966,42 @@ highp float hash12(highp vec2 p) {
     return fract((p3.x + p3.y) * p3.z);
 }
 
+float rgbHue(vec3 c) {
+    float mx = max(c.r, max(c.g, c.b));
+    float mn = min(c.r, min(c.g, c.b));
+    float d = mx - mn;
+    if (d < 1e-5) return -1.0;
+    float h;
+    if (mx == c.r) h = mod((c.g - c.b) / d, 6.0);
+    else if (mx == c.g) h = (c.b - c.r) / d + 2.0;
+    else h = (c.r - c.g) / d + 4.0;
+    return h * 60.0;
+}
+
+vec3 hueToRgb(float hueDeg) {
+    // hue 0..360 -> unit rgb hex cone (s==1, v==1 support function), same
+    // convention as rgbHue above: 0=red, 120=green, 240=blue.
+    vec3 k = mod(vec3(0.0, 4.0, 2.0) + hueDeg / 60.0, 6.0);
+    return clamp(abs(k - 3.0) - 1.0, 0.0, 1.0);
+}
+
+vec3 hsv2rgb(vec3 hsv) {
+    // hsv: hue degrees, sat 0..1, val 0..1.
+    return hsv.z * mix(vec3(1.0), hueToRgb(hsv.x), hsv.y);
+}
+
+float curveCoord(float v) {
+    // Texel-center u for the 256x1 ramp: texel i centers (i+0.5)/256, value i/255.
+    return (clamp(v, 0.0, 1.0) * 255.0 + 0.5) / 256.0;
+}
+
 void main() {
+    // --- 0) Before/After comparison: long-press on the viewfinder shows the raw frame.
+    if (uBeforeAfterBypass > 0.5) {
+        fragColor = vec4(clamp(texture(uCameraTex, vCameraUv).rgb, 0.0, 1.0), 1.0);
+        return;
+    }
+
     // --- 1) Lens input: edge-weighted radial chromatic aberration (R/B split, sharp center).
     vec3 baseColor;
     if (uChromaAberration > 0.001) {
@@ -687,17 +1025,58 @@ void main() {
         baseColor = mix(baseColor, softSum * 0.25, uLensSoftness * 0.85);
     }
 
-    // --- 2) Basic tone: Exposure -> Brightness -> Warmth -> Contrast -> Highlights/Shadows
+    // --- 2) Basic tone: Exposure -> Brightness -> Warmth/Tint -> Contrast ->
+    //        Highlights/Shadows -> Whites/Blacks -> Dehaze -> Clarity.
     baseColor *= exp2(uExposureEv);
     baseColor += uBrightness;
     baseColor.r *= (1.0 + uWarmth * 0.15);
     baseColor.b *= (1.0 - uWarmth * 0.15);
+    if (abs(uTint) > 0.001) {
+        baseColor.r *= (1.0 + uTint * 0.07);
+        baseColor.b *= (1.0 + uTint * 0.07);
+        baseColor.g *= (1.0 - uTint * 0.14);
+    }
     baseColor = (baseColor - 0.5) * uContrast + 0.5;
-    float toneLuma = dot(clamp(baseColor, 0.0, 1.0), vec3(0.2126, 0.7152, 0.0722));
+    float toneLuma = dot(clamp(baseColor, 0.0, 1.0), LUMA_W);
     float hiMask = smoothstep(0.5, 1.0, toneLuma);
     float shMask = 1.0 - smoothstep(0.0, 0.5, toneLuma);
     baseColor += baseColor * (uHighlights * 0.35 * hiMask + uShadows * 0.45 * shMask);
     baseColor = clamp(baseColor, 0.0, 1.0);
+
+    if (abs(uWhites) > 0.001) {
+        baseColor += vec3(uWhites * 0.35) * smoothstep(0.5, 1.0, toneLuma);
+    }
+    if (abs(uBlacks) > 0.001) {
+        float wbLuma = dot(clamp(baseColor, 0.0, 1.0), LUMA_W);
+        baseColor += vec3(uBlacks * 0.35) * (1.0 - smoothstep(0.0, 0.5, wbLuma));
+    }
+
+    if (abs(uDehaze) > 0.001) {
+        float dhLuma = dot(clamp(baseColor, 0.0, 1.0), LUMA_W);
+        float veil = 1.0 - smoothstep(0.0, 0.65, dhLuma);
+        baseColor = baseColor * (1.0 + uDehaze * 0.25 * veil) - uDehaze * 0.10 * veil;
+        baseColor = clamp(baseColor, 0.0, 1.0);
+    }
+
+    if (abs(uClarity) > 0.001) {
+        vec3 lowFreq = texture(uLowFreqTex, vScreenUv).rgb;
+        float clLuma = dot(clamp(baseColor, 0.0, 1.0), LUMA_W);
+        float midMask = 4.0 * clLuma * (1.0 - clLuma);
+        baseColor += (baseColor - lowFreq) * (uClarity * 0.90 * midMask);
+        baseColor = clamp(baseColor, 0.0, 1.0);
+    }
+
+    // --- 2b) Tone curve from the CPU-baked 256x1 ramp (r=luma, g=red, b=green, a=blue):
+    //         per-channel splines first, then the luma curve as a hue-preserving gain.
+    if (uCurveActive > 0.5) {
+        baseColor.r = texture(uCurveTex, vec2(curveCoord(baseColor.r), 0.5)).g;
+        baseColor.g = texture(uCurveTex, vec2(curveCoord(baseColor.g), 0.5)).b;
+        baseColor.b = texture(uCurveTex, vec2(curveCoord(baseColor.b), 0.5)).a;
+        float curLuma = max(dot(baseColor, LUMA_W), 1e-4);
+        float curvedLuma = texture(uCurveTex, vec2(curveCoord(curLuma), 0.5)).r;
+        baseColor *= curvedLuma / curLuma;
+        baseColor = clamp(baseColor, 0.0, 1.0);
+    }
 
     // --- 3) Optical glow from the shared 1/4-res blurred highlight buffer:
     //        halation = red-orange scatter, bloom = neutral Pro-Mist diffusion.
@@ -715,7 +1094,7 @@ void main() {
     //         white still prints white, the SLOPE around it is what softens.
     //         Tinted faintly warm: print emulsion whites are never neutral.
     if (uHighlightRolloff > 0.001) {
-        float shoulderLuma = dot(baseColor, vec3(0.2126, 0.7152, 0.0722));
+        float shoulderLuma = dot(baseColor, LUMA_W);
         if (shoulderLuma > 0.65) {
             float t = (shoulderLuma - 0.65) / 0.35;
             float a = uHighlightRolloff * 1.9;
@@ -737,13 +1116,80 @@ void main() {
     vec3 graded = texture(uLutTex, lutCoord).rgb;
     vec3 color = mix(baseColor, graded, uIntensity);
 
+    // --- 4b) Color suite AFTER the LUT (Lightroom Presence + Color + Split Toning):
+    //         skin-safe vibrance -> global saturation -> smooth-windowed 8-band HSL ->
+    //         split toning as luma-neutral additive casts.
+    if (abs(uVibrance) > 0.001) {
+        float mx = max(color.r, max(color.g, color.b));
+        float mn = min(color.r, min(color.g, color.b));
+        float sat = mx - mn;
+        float vibLuma = dot(clamp(color, 0.0, 1.0), LUMA_W);
+        float hue = rgbHue(color);
+        float skin = (1.0 - smoothstep(0.0, 26.0, abs(hue - 28.0)))
+            * smoothstep(0.08, 0.20, sat) * (1.0 - smoothstep(0.45, 0.75, sat));
+        float gain = uVibrance * (1.0 - smoothstep(0.1, 0.6, sat) * 0.85) * (1.0 - 0.55 * skin);
+        color = mix(vec3(vibLuma), color, clamp(1.0 + gain, 0.0, 2.2));
+    }
+
+    if (abs(uSaturation - 1.0) > 0.001) {
+        float satLuma = dot(clamp(color, 0.0, 1.0), LUMA_W);
+        color = mix(vec3(satLuma), color, uSaturation);
+    }
+
+    if (uHslActive > 0.5) {
+        float hue = rgbHue(color);
+        if (hue >= 0.0) {
+            float mx = max(color.r, max(color.g, color.b));
+            float mn = min(color.r, min(color.g, color.b));
+            float chroma = mx - mn;
+            float hueShift = 0.0;
+            float satMul = 1.0;
+            float valAdd = 0.0;
+            for (int i = 0; i < 8; i++) {
+                float center = float(i) * 45.0;
+                float dist = abs(hue - center);
+                dist = min(dist, 360.0 - dist);
+                // Smooth 45°-spaced windows, full weight inside 15°, feathered to 0
+                // at 37.5°: neighboring bands cross-fade with no hard if-seams.
+                float w = 1.0 - smoothstep(15.0, 37.5, dist);
+                hueShift += uHsl[i].x * 30.0 * w;
+                satMul += uHsl[i].y * w;
+                valAdd += uHsl[i].z * 0.30 * w;
+            }
+            float s = chroma / max(mx, 1e-4);
+            float v = mx;
+            float newHue = mod(hue + hueShift, 360.0);
+            float newS = clamp(s * clamp(satMul, 0.0, 2.5), 0.0, 1.0);
+            float newV = clamp(v * (1.0 + valAdd), 0.0, 1.0);
+            color = hsv2rgb(vec3(newHue, newS, newV));
+        }
+    }
+
+    if (uSplitActive > 0.5) {
+        float splitLuma = dot(clamp(color, 0.0, 1.0), LUMA_W);
+        float bal = uSplitBalance * 0.20;
+        float shMask = 1.0 - smoothstep(0.25 - bal, 0.60 - bal, splitLuma);
+        float hiMask = smoothstep(0.40 + bal, 0.75 + bal, splitLuma);
+        if (uSplitShadowSat > 0.001) {
+            vec3 shTint = hsv2rgb(vec3(uSplitShadowHue, 1.0, 1.0)) * uSplitShadowSat;
+            vec3 shCast = shTint - vec3(dot(shTint, LUMA_W));
+            color += shCast * shMask * 0.55;
+        }
+        if (uSplitHighlightSat > 0.001) {
+            vec3 hiTint = hsv2rgb(vec3(uSplitHighlightHue, 1.0, 1.0)) * uSplitHighlightSat;
+            vec3 hiCast = hiTint - vec3(dot(hiTint, LUMA_W));
+            color += hiCast * hiMask * 0.55;
+        }
+        color = clamp(color, 0.0, 1.0);
+    }
+
     // --- 5) Emulsion finish: luminance-weighted organic grain (midtone bell curve,
     //        cell size driven by grainSize) -> RGB dye-cloud speckle -> light leak
     //        -> matte fade -> vignette.
     if (uGrain > 0.001) {
         highp vec2 grainCell = floor(vScreenUv * (900.0 / uGrainSize));
         highp float n = hash12(grainCell + fract(uTime) * 257.0) - 0.5;
-        float grainLuma = dot(clamp(color, 0.0, 1.0), vec3(0.2126, 0.7152, 0.0722));
+        float grainLuma = dot(clamp(color, 0.0, 1.0), LUMA_W);
         float grainWeight = 0.25 + 3.0 * grainLuma * (1.0 - grainLuma);
         color += vec3(n * uGrain * grainWeight * 0.42);
     }
@@ -757,7 +1203,7 @@ void main() {
         highp float nr = hash12(dyeCell + dyeSeed + vec2(0.0, 0.0)) - 0.5;
         highp float ng = hash12(dyeCell + dyeSeed + vec2(31.7, 11.3)) - 0.5;
         highp float nb = hash12(dyeCell + dyeSeed + vec2(57.1, 91.7)) - 0.5;
-        float dyeLuma = dot(clamp(color, 0.0, 1.0), vec3(0.2126, 0.7152, 0.0722));
+        float dyeLuma = dot(clamp(color, 0.0, 1.0), LUMA_W);
         float dyeWeight = 0.30 + 2.0 * dyeLuma * (1.0 - dyeLuma) + 0.55 * (1.0 - dyeLuma);
         color += vec3(nr, ng * 0.55, nb * (1.25 + (1.0 - dyeLuma) * 0.5))
             * uColorGrain * dyeWeight * 0.30;
@@ -782,7 +1228,7 @@ void main() {
     //         fog. Photobook/matte prints never hit clinical #000 but keep their
     //         mid-dark contrast, unlike a global fade lift that greys everything.
     if (uBlackFloor > 0.001) {
-        float floorLuma = dot(clamp(color, 0.0, 1.0), vec3(0.2126, 0.7152, 0.0722));
+        float floorLuma = dot(clamp(color, 0.0, 1.0), LUMA_W);
         float toe = 1.0 - smoothstep(0.0, 0.30, floorLuma);
         color += vec3(1.0, 0.985, 0.965) * (uBlackFloor * 0.13 * toe * toe);
     }

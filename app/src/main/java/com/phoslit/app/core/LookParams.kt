@@ -1,6 +1,7 @@
 package com.phoslit.app.core
 
 import java.nio.FloatBuffer
+import kotlin.math.abs
 
 /**
  * Non-destructive "look" parameters applied live in the GLES composite shader
@@ -32,6 +33,18 @@ import java.nio.FloatBuffer
  *                             seeded per-shot in the offscreen baker)
  *  blackFloor        0..1    (print black-point toe lift only below ~0.30 luma;
  *                             matte/photobook blacks WITHOUT greying mid-darks)
+ *
+ * Lightroom-style grading suite (LUT-tab sub-segments, all neutral = untouched):
+ *  whites/blacks     -1..+1  (upper/lower masked gain, beyond Highlights/Shadows)
+ *  tint              -1..+1  (green <-> magenta WB axis, complements warmth)
+ *  vibrance          -1..+1  (skin-safe saturation lift on low-chroma pixels)
+ *  saturation         0..2   (global luma-pivot saturation, default 1)
+ *  clarity           -1..+1  (midtone local contrast from the 1/4-res low-frequency field)
+ *  dehaze            -1..+1  (veil lift/crush on the low-luma band)
+ *  split*            hue 0..360, sat 0..1, balance -1..+1 (shadow/highlight toning)
+ *  hsl*              eight 45° bands, hue/sat/lum shifts each -1..+1 (±30° hue max)
+ *  curve*            monotone control points as flat [x0,y0,x1,y1,...] pairs in 0..1,
+ *                    identity [(0,0),(1,1)] = skipped; baked CPU-side into a 256x1 ramp.
  */
 data class LookParams(
     val lutFileName: String? = null,
@@ -53,7 +66,26 @@ data class LookParams(
     val highlightRolloff: Float = 0.0f,
     val colorGrain: Float = 0.0f,
     val lightLeak: Float = 0.0f,
-    val blackFloor: Float = 0.0f
+    val blackFloor: Float = 0.0f,
+    val whites: Float = 0.0f,
+    val blacks: Float = 0.0f,
+    val tint: Float = 0.0f,
+    val vibrance: Float = 0.0f,
+    val saturation: Float = 1.0f,
+    val clarity: Float = 0.0f,
+    val dehaze: Float = 0.0f,
+    val splitShadowHue: Float = 30.0f,
+    val splitShadowSat: Float = 0.0f,
+    val splitHighlightHue: Float = 210.0f,
+    val splitHighlightSat: Float = 0.0f,
+    val splitBalance: Float = 0.0f,
+    val hslHue: FloatArray = FloatArray(HSL_BANDS),
+    val hslSat: FloatArray = FloatArray(HSL_BANDS),
+    val hslLum: FloatArray = FloatArray(HSL_BANDS),
+    val curveLuma: FloatArray = IDENTITY_CURVE,
+    val curveRed: FloatArray = IDENTITY_CURVE,
+    val curveGreen: FloatArray = IDENTITY_CURVE,
+    val curveBlue: FloatArray = IDENTITY_CURVE
 ) {
     /** Hard clamp of every field to its documented safe range before it reaches the GPU or disk. */
     fun clamped(): LookParams = copy(
@@ -75,10 +107,57 @@ data class LookParams(
         highlightRolloff = highlightRolloff.coerceIn(0f, 1f),
         colorGrain = colorGrain.coerceIn(0f, 1f),
         lightLeak = lightLeak.coerceIn(0f, 1f),
-        blackFloor = blackFloor.coerceIn(0f, 1f)
+        blackFloor = blackFloor.coerceIn(0f, 1f),
+        whites = whites.coerceIn(-1f, 1f),
+        blacks = blacks.coerceIn(-1f, 1f),
+        tint = tint.coerceIn(-1f, 1f),
+        vibrance = vibrance.coerceIn(-1f, 1f),
+        saturation = saturation.coerceIn(0f, 2f),
+        clarity = clarity.coerceIn(-1f, 1f),
+        dehaze = dehaze.coerceIn(-1f, 1f),
+        splitShadowHue = splitShadowHue.coerceIn(0f, 360f),
+        splitShadowSat = splitShadowSat.coerceIn(0f, 1f),
+        splitHighlightHue = splitHighlightHue.coerceIn(0f, 360f),
+        splitHighlightSat = splitHighlightSat.coerceIn(0f, 1f),
+        splitBalance = splitBalance.coerceIn(-1f, 1f),
+        hslHue = clampBandArray(hslHue),
+        hslSat = clampBandArray(hslSat),
+        hslLum = clampBandArray(hslLum),
+        curveLuma = ToneCurveMath.sanitize(curveLuma),
+        curveRed = ToneCurveMath.sanitize(curveRed),
+        curveGreen = ToneCurveMath.sanitize(curveGreen),
+        curveBlue = ToneCurveMath.sanitize(curveBlue)
     )
 
+    /** True while every channel curve is the straight diagonal (GL branch skipped). */
+    fun isCurveIdentity(): Boolean =
+        ToneCurveMath.isIdentity(curveLuma) && ToneCurveMath.isIdentity(curveRed) &&
+            ToneCurveMath.isIdentity(curveGreen) && ToneCurveMath.isIdentity(curveBlue)
+
+    /** True while all eight bands are completely untouched. */
+    fun isHslNeutral(): Boolean =
+        isAllZero(hslHue) && isAllZero(hslSat) && isAllZero(hslLum)
+
+    /** True while both split-tone amounts are fully off. */
+    fun isSplitNeutral(): Boolean =
+        abs(splitShadowSat) < 0.002f && abs(splitHighlightSat) < 0.002f
+
+    private fun clampBandArray(values: FloatArray): FloatArray {
+        var dirty = false
+        for (v in values) {
+            if (v < -1f || v > 1f || v.isNaN()) {
+                dirty = true
+                break
+            }
+        }
+        if (!dirty) return values
+        return FloatArray(HSL_BANDS) { i -> values.getOrElse(i) { 0f }.coerceIn(-1f, 1f) }
+    }
+
     companion object {
+        const val HSL_BANDS = 8
+        val IDENTITY_CURVE = floatArrayOf(0f, 0f, 1f, 1f)
+
         /** True when no tone adjustment deviates from neutral (shader fast path). */
         fun isNeutralTone(params: LookParams): Boolean =
             kotlin.math.abs(params.exposureEv) < 0.002f &&
@@ -87,6 +166,11 @@ data class LookParams(
                 kotlin.math.abs(params.highlights) < 0.002f &&
                 kotlin.math.abs(params.shadows) < 0.002f &&
                 kotlin.math.abs(params.warmth) < 0.002f
+
+        private fun isAllZero(values: FloatArray): Boolean {
+            for (v in values) if (abs(v) >= 0.002f) return false
+            return true
+        }
     }
 }
 

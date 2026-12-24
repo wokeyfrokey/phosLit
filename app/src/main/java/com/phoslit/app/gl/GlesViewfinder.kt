@@ -84,6 +84,20 @@ class GlesViewfinder(context: Context) : ViewfinderRenderer {
         glView.requestRender()
     }
 
+    override fun setBypassGrading(active: Boolean) {
+        renderer.setBypassGrading(active)
+        glView.requestRender()
+    }
+
+    override fun setHistogramEnabled(enabled: Boolean) {
+        renderer.histogramEnabled = enabled
+        if (enabled) glView.requestRender()
+    }
+
+    override fun setHistogramFrameListener(listener: ((ByteArray, Int, Int) -> Unit)?) {
+        renderer.onHistogramFrame = listener
+    }
+
     override fun onResume() {
         glView.onResume()
         glView.requestRender()
