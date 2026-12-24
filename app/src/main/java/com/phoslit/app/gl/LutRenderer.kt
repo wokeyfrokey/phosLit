@@ -127,6 +127,8 @@ class LutRenderer(
     private var compositeGrainSizeLoc = -1
     private var compositeFadeLoc = -1
     private var compositeTexelSizeLoc = -1
+    // Wide-ring halo taps live in the QUARTER-RES glow grid, never camera space.
+    private var compositeHalationTexelLoc = -1
     private var compositeSoftnessLoc = -1
     private var compositeRolloffLoc = -1
     private var compositeColorGrainLoc = -1
@@ -153,6 +155,7 @@ class LutRenderer(
     private var compositeBypassLoc = -1
     private var compositeCompareSplitLoc = -1
     private var compositeAspectRectLoc = -1
+    private var compositePixelScaleLoc = -1
     private var compositeGrainClumpLoc = -1
     private var compositeHalationContrastLoc = -1
     private var compositePaperDmaxLoc = -1
@@ -371,6 +374,11 @@ class LutRenderer(
         val texelW = if (sourceWidth > 0) 1f / sourceWidth else 1f / viewWidth
         val texelH = if (sourceHeight > 0) 1f / sourceHeight else 1f / viewHeight
         GLES30.glUniform2f(compositeTexelSizeLoc, texelW, texelH)
+        // Halation wide-ring ring taps offset the quarter-res glow field: its own
+        // texel grid is the only space where a "6 texel" ring is symmetric and
+        // lands 1:1 on the blurred highlights it wraps. Camera-space texel size
+        // (uTexelSize) mis-scales/rotates that ring on portrait frames.
+        GLES30.glUniform2f(compositeHalationTexelLoc, 1f / fboWidth, 1f / fboHeight)
         GLES30.glUniform1f(compositeSoftnessLoc, look.lensSoftness.coerceIn(0f, 1f))
         GLES30.glUniform1f(compositeRolloffLoc, look.highlightRolloff.coerceIn(0f, 1f))
         GLES30.glUniform1f(compositeColorGrainLoc, look.colorGrain.coerceIn(0f, 1f))
@@ -419,6 +427,14 @@ class LutRenderer(
                 halfX, halfY, 1f - halfX, 1f - halfY
             )
         }
+        // Aspect-corrected grain lattice: (w/minSide, h/minSide) so grain cells
+        // are square in pixel space at any framing/orientation (shared with the
+        // baker, which binds its cropped output dimensions instead).
+        val minSide = minOf(viewWidth, viewHeight).coerceAtLeast(1)
+        GLES30.glUniform2f(
+            compositePixelScaleLoc,
+            viewWidth.toFloat() / minSide, viewHeight.toFloat() / minSide
+        )
 
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
 
@@ -585,6 +601,7 @@ class LutRenderer(
         compositeGrainSizeLoc = GLES30.glGetUniformLocation(compositeProgram, "uGrainSize")
         compositeFadeLoc = GLES30.glGetUniformLocation(compositeProgram, "uFade")
         compositeTexelSizeLoc = GLES30.glGetUniformLocation(compositeProgram, "uTexelSize")
+        compositeHalationTexelLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationTexel")
         compositeSoftnessLoc = GLES30.glGetUniformLocation(compositeProgram, "uLensSoftness")
         compositeRolloffLoc = GLES30.glGetUniformLocation(compositeProgram, "uHighlightRolloff")
         compositeColorGrainLoc = GLES30.glGetUniformLocation(compositeProgram, "uColorGrain")
@@ -611,6 +628,7 @@ class LutRenderer(
         compositeBypassLoc = GLES30.glGetUniformLocation(compositeProgram, "uBeforeAfterBypass")
         compositeCompareSplitLoc = GLES30.glGetUniformLocation(compositeProgram, "uCompareSplitX")
         compositeAspectRectLoc = GLES30.glGetUniformLocation(compositeProgram, "uAspectRect")
+        compositePixelScaleLoc = GLES30.glGetUniformLocation(compositeProgram, "uPixelScale")
         compositeGrainClumpLoc = GLES30.glGetUniformLocation(compositeProgram, "uGrainClump")
         compositeHalationContrastLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationContrast")
         compositePaperDmaxLoc = GLES30.glGetUniformLocation(compositeProgram, "uPaperDmaxTint")
@@ -985,6 +1003,7 @@ uniform float uFade;
 
 // Vintage optical/photochemical physics layer (all 0 = untouched .cube path).
 uniform highp vec2 uTexelSize;
+uniform highp vec2 uHalationTexel;
 uniform float uLensSoftness;
 uniform float uHighlightRolloff;
 uniform float uColorGrain;
@@ -1022,6 +1041,11 @@ uniform float uCompareSplitX;
 // is degenerate (unset default vec4(0) or the baker's explicit vec4(-1) bind),
 // so baked/exported pixels are never masked.
 uniform vec4 uAspectRect;
+// Frame pixel-shape correction (w/minSide, h/minSide; one component always 1).
+// Grain lattices multiply uv by this so silver-halide cells are SQUARE in pixel
+// space: coarseness reads identical at 4:3, 3:2, 16:9, 1:1 and 65:24, portrait or
+// landscape, instead of smearing rectangular at non-square frames.
+uniform highp vec2 uPixelScale;
 
 out vec4 fragColor;
 
@@ -1112,8 +1136,15 @@ void main() {
     // --- 1) Lens input: edge-weighted radial chromatic aberration (R/B split, sharp center).
     vec3 baseColor;
     if (uChromaAberration > 0.001) {
-        vec2 d = vScreenUv - 0.5;
-        vec2 caOff = d * dot(d, d) * uChromaAberration * 0.018;
+        // Pixel-isotropic radial split: distance measured in SQUARE pixels via
+        // uPixelScale (portrait vs landscape identical fringe geometry),
+        // renormalized so the frame-corner strength matches the pre-correction
+        // uv-space look (|d| ~ 0.707), and divided back out so the offset is
+        // equal in PIXELS along both axes.
+        vec2 dRaw = (vScreenUv - 0.5) * uPixelScale;
+        float cornerLen = max(0.5 * length(uPixelScale), 1e-4);
+        vec2 d = dRaw * (0.7071 / cornerLen);
+        vec2 caOff = d * dot(d, d) * uChromaAberration * 0.018 / uPixelScale;
         baseColor.r = texture(uCameraTex, vCameraUv + caOff).r;
         baseColor.g = texture(uCameraTex, vCameraUv).g;
         baseColor.b = texture(uCameraTex, vCameraUv - caOff).b;
@@ -1209,23 +1240,33 @@ void main() {
     //        At uHalationContrast = 0 the old single-tap path runs verbatim.
     if (uHalation > 0.001 || uBloom > 0.001) {
         vec3 glow = texture(uHalationTex, vScreenUv).rgb;
+        // Soft highlight shoulder roll-off on the glow itself: already-saturated
+        // silver cannot receive more scattered light, so the additive scatter gain
+        // fades linearly to zero at pure white (~50% gain at the 0.72 glow
+        // threshold, 83% at 0.53). Without this, halation + bloom shear the
+        // entire top band into flat clipped white before the filmic shoulder
+        // below can even see it.
+        float glowBaseLuma = dot(clamp(baseColor, 0.0, 1.0), LUMA_W);
+        float scatter = min(1.0, (1.0 - glowBaseLuma) * 1.8);
         if (uHalation > 0.001 && uHalationContrast > 0.001) {
             float hBase = dot(clamp(baseColor, 0.0, 1.0), LUMA_W);
             float hGlow = dot(glow, LUMA_W);
             float edgeDiff = clamp((hGlow - hBase) * 3.0, 0.0, 1.0);
             float haloGate = mix(1.0, edgeDiff, uHalationContrast);
-            vec2 wOff = uTexelSize * 6.0;
+            // Ring offsets are glow-FBO texels (uHalationTexel), NOT camera-space
+            // uTexelSize: the offset must live in the space being sampled.
+            vec2 wOff = uHalationTexel * 6.0;
             vec3 wide = (
                 texture(uHalationTex, vScreenUv + vec2(wOff.x, wOff.y)).rgb +
                 texture(uHalationTex, vScreenUv + vec2(-wOff.x, wOff.y)).rgb +
                 texture(uHalationTex, vScreenUv + vec2(wOff.x, -wOff.y)).rgb +
                 texture(uHalationTex, vScreenUv + vec2(-wOff.x, -wOff.y)).rgb) * 0.25;
-            baseColor += glow * vec3(1.0, 0.24, 0.04) * (uHalation * 1.15 * haloGate);
-            baseColor += wide * vec3(0.95, 0.10, 0.03) * (uHalation * uHalationContrast * 0.90);
+            baseColor += glow * vec3(1.0, 0.24, 0.04) * (uHalation * 1.15 * haloGate * scatter);
+            baseColor += wide * vec3(0.95, 0.10, 0.03) * (uHalation * uHalationContrast * 0.90 * scatter);
         } else {
-            baseColor += glow * vec3(1.0, 0.24, 0.04) * (uHalation * 1.15);
+            baseColor += glow * vec3(1.0, 0.24, 0.04) * (uHalation * 1.15 * scatter);
         }
-        baseColor += glow * (uBloom * 0.45);
+        baseColor += glow * (uBloom * 0.45 * scatter);
         baseColor = clamp(baseColor, 0.0, 1.0);
     }
 
@@ -1243,7 +1284,10 @@ void main() {
             float cT = t / (1.0 + a * t);
             float c1 = 1.0 / (1.0 + a);
             float hRaw = cT / c1;
-            float h = t + (hRaw - t) * smoothstep(0.0, 0.40, t);
+            // Cap at 1.0: glow-pushed chroma above white compresses PROPORTIONALLY
+            // (gain keeps the R:G:B hue instead of flattening to RGB(1,1,1) block)
+            // and can never overshoot white only to re-clip harder downstream.
+            float h = min(t + (hRaw - t) * smoothstep(0.0, 0.40, t), 1.0);
             float targetLuma = 0.65 + 0.35 * h;
             baseColor *= targetLuma / max(shoulderLuma, 1e-4);
             baseColor += vec3(0.014, 0.006, 0.0) * h * effRolloff;
@@ -1329,7 +1373,7 @@ void main() {
     //        cell size driven by grainSize) -> RGB dye-cloud speckle -> light leak
     //        -> matte fade -> vignette.
     if (effGrain > 0.001) {
-        highp vec2 grainCell = floor(vScreenUv * (900.0 / effGrainSize));
+        highp vec2 grainCell = floor(vScreenUv * uPixelScale * (900.0 / effGrainSize));
         highp float n = hash12(grainCell + fract(uTime) * 257.0) - 0.5;
         float grainLuma = dot(clamp(color, 0.0, 1.0), LUMA_W);
         float grainWeight = 0.25 + 3.0 * grainLuma * (1.0 - grainLuma);
@@ -1338,7 +1382,7 @@ void main() {
         // A second, much coarser hash octave is blended in with a shadow-weighted
         // crossfade (full fine grain at the highlights, clustered at the toe).
         if (uGrainClump > 0.001) {
-            highp vec2 clumpCell = floor(vScreenUv * (320.0 / effGrainSize));
+            highp vec2 clumpCell = floor(vScreenUv * uPixelScale * (320.0 / effGrainSize));
             highp float nc = hash12(
                 clumpCell + vec2(31.7, 57.1) + fract(uTime) * 91.0) - 0.5;
             float clumpWeight = uGrainClump * (1.0 - grainLuma) * 0.65;
@@ -1351,7 +1395,7 @@ void main() {
     //         layer coarsest, green finest), clustered in midtones + shadows like
     //         a scanned color negative instead of uniform monochrome static.
     if (uColorGrain > 0.001) {
-        highp vec2 dyeCell = floor(vScreenUv * (820.0 / effGrainSize));
+        highp vec2 dyeCell = floor(vScreenUv * uPixelScale * (820.0 / effGrainSize));
         highp float dyeSeed = fract(uTime) * 257.0;
         highp float nr = hash12(dyeCell + dyeSeed + vec2(0.0, 0.0)) - 0.5;
         highp float ng = hash12(dyeCell + dyeSeed + vec2(31.7, 11.3)) - 0.5;
@@ -1401,13 +1445,21 @@ void main() {
     // squeeze + r^4 term makes extreme corners fall faster than mid-edges, the way a
     // barrel-lens vignette actually looks instead of a symmetric digital falloff.
     if (uVignette > 0.001) {
-        vec2 centered = (vScreenUv - 0.5) * vec2(
+        // Aspect-corrected radial falloff: (vScreenUv - 0.5) is scaled into
+        // square-pixel space (uPixelScale) so the vignette is a physical circle
+        // — identical geometry for portrait vs landscape exports — and
+        // normalized by the frame corner (nd = 1.0 at corners) so the corner
+        // strength keeps the exact pre-correction feel on square frames
+        // (nd then equals the old distSq / 0.5, i.e. a mathematical no-op at
+        // uPixelScale = (1, 1)).
+        vec2 centered = (vScreenUv - 0.5) * uPixelScale * vec2(
             mix(1.0, 1.12, uCornerSoftness),
             mix(1.0, 0.92, uCornerSoftness)
         );
-        float distSq = dot(centered, centered);
-        float vigFall = distSq * uVignette * 2.4
-            + uCornerSoftness * distSq * distSq * 1.8;
+        float cornerSq = max(0.25 * dot(uPixelScale, uPixelScale), 1e-4);
+        float nd = dot(centered, centered) / cornerSq;
+        float vigFall = nd * uVignette * 1.2
+            + uCornerSoftness * nd * nd * 0.45;
         float vig = clamp(1.0 - vigFall, 0.0, 1.0);
         color *= vig;
     }

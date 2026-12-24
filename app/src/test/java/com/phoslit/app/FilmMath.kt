@@ -108,8 +108,23 @@ object FilmMath {
      * Full deterministic finish chain for one pixel at [uv] and grain seed [time]:
      * tone -> glow (approx, see header) -> highlight shoulder -> LUT mix ->
      * grain -> dye grain -> light leak -> black floor -> fade -> vignette.
+     *
+     * [pixelScale] mirrors the GLSL uPixelScale uniform: (w/minSide, h/minSide)
+     * of the rendered frame; (1, 1) reproduces the historical square-frame math
+     * exactly. Grain lattices, vignette geometry and CA radius all run through it.
+     * (Chromatic aberration itself is a sampling shift: identical taps on flat
+     * synthetic ramps, so it is a documented no-op in this mirror.)
      */
-    fun render(input: FloatArray, look: LookParams, lut: CubeLut?, uv: FloatArray, time: Float): FloatArray {
+    fun render(
+        input: FloatArray,
+        look: LookParams,
+        lut: CubeLut?,
+        uv: FloatArray,
+        time: Float,
+        pixelScale: FloatArray = DEFAULT_PIXEL_SCALE
+    ): FloatArray {
+        val psx = pixelScale[0]
+        val psy = pixelScale[1]
         val l = look.clamped()
         val c = input.copyOf()
 
@@ -192,26 +207,33 @@ object FilmMath {
         // 3) Glow (uniform-field approximation of the blurred threshold).
         if (l.halation > 0.001f || l.bloom > 0.001f) {
             val glow = smooth(0.72f, 1.0f, luma(c))
+            // Soft highlight shoulder roll-off on the glow add (mirrors GLSL):
+            // saturated silver cannot receive more scatter, so the gain fades
+            // linearly to zero at pure white; full strength below 0.6 luma.
+            val glowBaseLuma = luma(
+                floatArrayOf(c[0].coerceIn(0f, 1f), c[1].coerceIn(0f, 1f), c[2].coerceIn(0f, 1f))
+            )
+            val scatter = min(1f, (1f - glowBaseLuma) * 1.8f)
             if (l.halation > 0.001f && l.halationContrast > 0.001f) {
                 // Flat-field glow == c * glow, so glowLuma - baseLuma <= 0 always and the
                 // tight core gate closes (no local edge to bloom off); the wide crimson
                 // base-bounce ring samples the same flat field. Documented approximation.
-                val hBase = luma(c)
+                val hBase = glowBaseLuma
                 val hGlow = glow * hBase
                 val edgeDiff = ((hGlow - hBase) * 3f).coerceIn(0f, 1f)
                 val haloGate = 1f + (edgeDiff - 1f) * l.halationContrast
-                val coreMul = l.halation * 1.15f * haloGate
-                val wideMul = l.halation * l.halationContrast * 0.90f
+                val coreMul = l.halation * 1.15f * haloGate * scatter
+                val wideMul = l.halation * l.halationContrast * 0.90f * scatter
                 c[0] = (c[0] + glow * c[0] * (1.0f * coreMul + 0.95f * wideMul) +
-                    glow * c[0] * l.bloom * 0.45f).coerceIn(0f, 1f)
+                    glow * c[0] * l.bloom * 0.45f * scatter).coerceIn(0f, 1f)
                 c[1] = (c[1] + glow * c[1] * (0.24f * coreMul + 0.10f * wideMul) +
-                    glow * c[1] * l.bloom * 0.45f).coerceIn(0f, 1f)
+                    glow * c[1] * l.bloom * 0.45f * scatter).coerceIn(0f, 1f)
                 c[2] = (c[2] + glow * c[2] * (0.04f * coreMul + 0.03f * wideMul) +
-                    glow * c[2] * l.bloom * 0.45f).coerceIn(0f, 1f)
+                    glow * c[2] * l.bloom * 0.45f * scatter).coerceIn(0f, 1f)
             } else {
-                c[0] = (c[0] + glow * c[0] * (1f * l.halation * 1.15f + l.bloom * 0.45f)).coerceIn(0f, 1f)
-                c[1] = (c[1] + glow * c[1] * (0.24f * l.halation * 1.15f + l.bloom * 0.45f)).coerceIn(0f, 1f)
-                c[2] = (c[2] + glow * c[2] * (0.04f * l.halation * 1.15f + l.bloom * 0.45f)).coerceIn(0f, 1f)
+                c[0] = (c[0] + glow * c[0] * (1f * l.halation * 1.15f + l.bloom * 0.45f) * scatter).coerceIn(0f, 1f)
+                c[1] = (c[1] + glow * c[1] * (0.24f * l.halation * 1.15f + l.bloom * 0.45f) * scatter).coerceIn(0f, 1f)
+                c[2] = (c[2] + glow * c[2] * (0.04f * l.halation * 1.15f + l.bloom * 0.45f) * scatter).coerceIn(0f, 1f)
             }
         }
 
@@ -224,7 +246,9 @@ object FilmMath {
                 val cT = t / (1f + a * t)
                 val c1 = 1f / (1f + a)
                 val hRaw = cT / c1
-                val h = t + (hRaw - t) * smooth(0f, 0.40f, t)
+                // Capped at 1.0 (mirrors GLSL): over-white chroma compresses
+                // proportionally instead of overshooting into a harder clip.
+                val h = min(t + (hRaw - t) * smooth(0f, 0.40f, t), 1f)
                 val targetLuma = 0.65f + 0.35f * h
                 val gain = targetLuma / max(shoulderLuma, 1e-4f)
                 c[0] = c[0] * gain; c[1] = c[1] * gain; c[2] = c[2] * gain
@@ -307,16 +331,17 @@ object FilmMath {
             for (i in 0..2) c[i] = c[i].coerceIn(0f, 1f)
         }
 
-        // 5) Organic grain.
+        // 5) Organic grain (lattice in uPixelScale-corrected space: square cells
+        //    in PIXEL units at any framing/orientation, matching the GLSL).
         if (effGrain > 0.001f) {
-            val gx = floor(uv[0] * (900f / effGrainSize))
-            val gy = floor(uv[1] * (900f / effGrainSize))
+            val gx = floor(uv[0] * psx * (900f / effGrainSize))
+            val gy = floor(uv[1] * psy * (900f / effGrainSize))
             val seed = fract(time) * 257f
             var n = hash12(gx + seed, gy + seed) - 0.5f
             val gl = luma(floatArrayOf(c[0].coerceIn(0f, 1f), c[1].coerceIn(0f, 1f), c[2].coerceIn(0f, 1f)))
             if (l.grainClump > 0.001f) {
-                val cx = floor(uv[0] * (320f / effGrainSize)) + 31.7f
-                val cy = floor(uv[1] * (320f / effGrainSize)) + 57.1f
+                val cx = floor(uv[0] * psx * (320f / effGrainSize)) + 31.7f
+                val cy = floor(uv[1] * psy * (320f / effGrainSize)) + 57.1f
                 val cseed = fract(time) * 91f
                 val nc = hash12(cx + cseed, cy + cseed) - 0.5f
                 val clumpWeight = l.grainClump * (1f - gl) * 0.65f
@@ -326,10 +351,10 @@ object FilmMath {
             for (i in 0..2) c[i] += n * effGrain * w * 0.42f
         }
 
-        // 5b) RGB dye-cloud grain.
+        // 5b) RGB dye-cloud grain (pixel-square lattice, mirrors the GLSL).
         if (l.colorGrain > 0.001f) {
-            val dx = floor(uv[0] * (820f / effGrainSize))
-            val dy = floor(uv[1] * (820f / effGrainSize))
+            val dx = floor(uv[0] * psx * (820f / effGrainSize))
+            val dy = floor(uv[1] * psy * (820f / effGrainSize))
             val seed = fract(time) * 257f
             val nr = hash12(dx + seed, dy + seed) - 0.5f
             val ng = hash12(dx + seed + 31.7f, dy + seed + 11.3f) - 0.5f
@@ -374,12 +399,16 @@ object FilmMath {
             c[2] = c[2] * (1f - l.fade * 0.14f) + l.fade * 0.10f + 0.052f * l.paperDmaxTint * dmaxToe
         }
 
-        // 7) Vignette (with cat-eye eccentricity driven by cornerSoftness).
+        // 7) Vignette (aspect-corrected circle + cat-eye eccentricity, mirrors GLSL:
+        //    square-pixel distance normalized by the frame corner, so nd == distSq/0.5
+        //    on square frames == exact pre-correction math).
         if (l.vignette > 0.001f) {
-            val dx = (uv[0] - 0.5f) * (1f + 0.12f * l.cornerSoftness)
-            val dy = (uv[1] - 0.5f) * (1f - 0.08f * l.cornerSoftness)
+            val dx = (uv[0] - 0.5f) * psx * (1f + 0.12f * l.cornerSoftness)
+            val dy = (uv[1] - 0.5f) * psy * (1f - 0.08f * l.cornerSoftness)
             val distSq = dx * dx + dy * dy
-            val vigFall = distSq * l.vignette * 2.4f + l.cornerSoftness * distSq * distSq * 1.8f
+            val cornerSq = max(0.25f * (psx * psx + psy * psy), 1e-4f)
+            val nd = distSq / cornerSq
+            val vigFall = nd * l.vignette * 1.2f + l.cornerSoftness * nd * nd * 0.45f
             val vig = (1f - vigFall).coerceIn(0f, 1f)
             for (i in 0..2) c[i] *= vig
         }
@@ -394,6 +423,9 @@ object FilmMath {
     }
 
     private const val ln2 = 0.6931472f
+
+    /** Neutral square-frame uPixelScale: render() reproduces historical math. */
+    val DEFAULT_PIXEL_SCALE = floatArrayOf(1f, 1f)
 
     private fun fract(x: Float): Float = x - floor(x)
 

@@ -95,6 +95,8 @@ class OffscreenFilmBaker {
     private var compositeGrainSizeLoc = -1
     private var compositeFadeLoc = -1
     private var compositeTexelSizeLoc = -1
+    // Wide-ring halo taps live in the glow FBO grid, never source-image space.
+    private var compositeHalationTexelLoc = -1
     private var compositeSoftnessLoc = -1
     private var compositeRolloffLoc = -1
     private var compositeColorGrainLoc = -1
@@ -121,6 +123,7 @@ class OffscreenFilmBaker {
     private var compositeBypassLoc = -1
     private var compositeCompareSplitLoc = -1
     private var compositeAspectRectLoc = -1
+    private var compositePixelScaleLoc = -1
     private var compositeGrainClumpLoc = -1
     private var compositeHalationContrastLoc = -1
     private var compositePaperDmaxLoc = -1
@@ -444,6 +447,7 @@ class OffscreenFilmBaker {
         compositeGrainSizeLoc = GLES30.glGetUniformLocation(compositeProgram, "uGrainSize")
         compositeFadeLoc = GLES30.glGetUniformLocation(compositeProgram, "uFade")
         compositeTexelSizeLoc = GLES30.glGetUniformLocation(compositeProgram, "uTexelSize")
+        compositeHalationTexelLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationTexel")
         compositeSoftnessLoc = GLES30.glGetUniformLocation(compositeProgram, "uLensSoftness")
         compositeRolloffLoc = GLES30.glGetUniformLocation(compositeProgram, "uHighlightRolloff")
         compositeColorGrainLoc = GLES30.glGetUniformLocation(compositeProgram, "uColorGrain")
@@ -470,6 +474,7 @@ class OffscreenFilmBaker {
         compositeBypassLoc = GLES30.glGetUniformLocation(compositeProgram, "uBeforeAfterBypass")
         compositeCompareSplitLoc = GLES30.glGetUniformLocation(compositeProgram, "uCompareSplitX")
         compositeAspectRectLoc = GLES30.glGetUniformLocation(compositeProgram, "uAspectRect")
+        compositePixelScaleLoc = GLES30.glGetUniformLocation(compositeProgram, "uPixelScale")
         compositeGrainClumpLoc = GLES30.glGetUniformLocation(compositeProgram, "uGrainClump")
         compositeHalationContrastLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationContrast")
         compositePaperDmaxLoc = GLES30.glGetUniformLocation(compositeProgram, "uPaperDmaxTint")
@@ -729,6 +734,10 @@ class OffscreenFilmBaker {
                 GLES30.glUniform1f(compositeFadeLoc, look.fade.coerceIn(0f, 1f))
                 // Tap radius lives in SOURCE texture space.
                 GLES30.glUniform2f(compositeTexelSizeLoc, 1f / srcW, 1f / srcH)
+                // Halation wide-ring taps offset the glow field itself: bind the
+                // glow FBO's own texel grid so the crimson ring stays locked to
+                // its blurred highlights on every orientation / crop aspect.
+                GLES30.glUniform2f(compositeHalationTexelLoc, 1f / glowW, 1f / glowH)
                 GLES30.glUniform1f(compositeSoftnessLoc, look.lensSoftness.coerceIn(0f, 1f))
                 GLES30.glUniform1f(compositeRolloffLoc, look.highlightRolloff.coerceIn(0f, 1f))
                 GLES30.glUniform1f(compositeColorGrainLoc, look.colorGrain.coerceIn(0f, 1f))
@@ -759,7 +768,8 @@ class OffscreenFilmBaker {
                 GLES30.glUniform1f(compositeSplitBalanceLoc, look.splitBalance.coerceIn(-1f, 1f))
                 GLES30.glUniform1f(compositeSplitActiveLoc, if (look.isSplitNeutral()) 0f else 1f)
                 // Advanced analog physics — same clamps as LutRenderer for parity;
-                // the baker's uTexelSize (source space) also drives the halation wide-ring taps.
+                // halation wide-ring taps use uHalationTexel (glow FBO space), not
+                // the source-space uTexelSize above.
                 GLES30.glUniform1f(compositeGrainClumpLoc, look.grainClump.coerceIn(0f, 1f))
                 GLES30.glUniform1f(compositeHalationContrastLoc, look.halationContrast.coerceIn(0f, 1f))
                 GLES30.glUniform1f(compositePaperDmaxLoc, look.paperDmaxTint.coerceIn(0f, 1f))
@@ -773,6 +783,16 @@ class OffscreenFilmBaker {
                 // crop-adjusted uTexMatrix), never as black mask bars: explicitly
                 // disable the viewfinder-only mask here (degenerate sentinel rect).
                 GLES30.glUniform4f(compositeAspectRectLoc, -1f, -1f, -1f, -1f)
+                // Pixel-shape correction for grain/vignette/CA, bound from the
+                // CROPPED OUTPUT dimensions: a portrait and a landscape print of
+                // the same framing get identical effect geometry (square grain
+                // cells, circular vignette, isotropic CA) — parity with the
+                // viewfinder, which binds its own surface dimensions.
+                val bakeMinSide = minOf(outW, outH).coerceAtLeast(1)
+                GLES30.glUniform2f(
+                    compositePixelScaleLoc,
+                    outW.toFloat() / bakeMinSide, outH.toFloat() / bakeMinSide
+                )
 
                 GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
                 GLES30.glBindVertexArray(0)
