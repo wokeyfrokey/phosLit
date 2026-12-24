@@ -45,6 +45,18 @@ import kotlin.math.abs
  *  hsl*              eight 45° bands, hue/sat/lum shifts each -1..+1 (±30° hue max)
  *  curve*            monotone control points as flat [x0,y0,x1,y1,...] pairs in 0..1,
  *                    identity [(0,0),(1,1)] = skipped; baked CPU-side into a 256x1 ramp.
+ *
+ * Advanced analog physics (all default 0 = mathematically identical to the prior build):
+ *  grainClump        0..1    (photochemical clumping: coarse silver-halide clusters blended
+ *                            into the fine crystal hash, weighted toward shadow density)
+ *  halationContrast  0..1    (contrast-gated dual-radius halation: tight orange core gated
+ *                            on local highlight-vs-base edge, wide crimson base-bounce ring)
+ *  paperDmaxTint     0..1    (print-paper Dmax: channel-skewed cool/olive toe floor that
+ *                            stays below 0.35 luma instead of greying like flat fade)
+ *  cornerSoftness    0..1    (radially scales lensSoftness so the center stays crisp and
+ *                            corners surrender micro-contrast; adds cat-eye vignette geometry)
+ *  pushPull          -2..+2  (coupled chemistry macro: exposure/midtone slope, grain size
+ *                            & amount, pushed shadow-toe olive drift, shoulder tightness)
  */
 data class LookParams(
     val lutFileName: String? = null,
@@ -85,7 +97,12 @@ data class LookParams(
     val curveLuma: FloatArray = IDENTITY_CURVE,
     val curveRed: FloatArray = IDENTITY_CURVE,
     val curveGreen: FloatArray = IDENTITY_CURVE,
-    val curveBlue: FloatArray = IDENTITY_CURVE
+    val curveBlue: FloatArray = IDENTITY_CURVE,
+    val grainClump: Float = 0.0f,
+    val halationContrast: Float = 0.0f,
+    val paperDmaxTint: Float = 0.0f,
+    val cornerSoftness: Float = 0.0f,
+    val pushPull: Float = 0.0f
 ) {
     /** Hard clamp of every field to its documented safe range before it reaches the GPU or disk. */
     fun clamped(): LookParams = copy(
@@ -126,7 +143,12 @@ data class LookParams(
         curveLuma = ToneCurveMath.sanitize(curveLuma),
         curveRed = ToneCurveMath.sanitize(curveRed),
         curveGreen = ToneCurveMath.sanitize(curveGreen),
-        curveBlue = ToneCurveMath.sanitize(curveBlue)
+        curveBlue = ToneCurveMath.sanitize(curveBlue),
+        grainClump = grainClump.coerceIn(0f, 1f),
+        halationContrast = halationContrast.coerceIn(0f, 1f),
+        paperDmaxTint = paperDmaxTint.coerceIn(0f, 1f),
+        cornerSoftness = cornerSoftness.coerceIn(0f, 1f),
+        pushPull = pushPull.coerceIn(-2f, 2f)
     )
 
     /** True while every channel curve is the straight diagonal (GL branch skipped). */

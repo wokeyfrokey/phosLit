@@ -10,6 +10,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import kotlin.math.abs
+import kotlin.math.sqrt
 
 /**
  * Deterministic regression audits for the film pipeline, run on the JVM against
@@ -253,5 +255,124 @@ class FilmPipelineAuditTest {
         val nearBand = base.copy(hslLum = FloatArray(8).let { a -> a[1] = 1f; a })
         val outNear = FilmMath.render(orange, nearBand, null, uvCenter, seedTime)
         assertTrue("adjacent HSL band must brighten orange", FilmMath.luma(outNear) > FilmMath.luma(outBase) + 0.01f)
+    }
+
+    // ---- Advanced analog physics audits ---------------------------------------
+
+    @Test
+    fun advancedPhysicsDefaultsStayExactPassthrough() {
+        val quiet = neutralQuiet().copy(
+            grainClump = 0f, halationContrast = 0f, paperDmaxTint = 0f,
+            cornerSoftness = 0f, pushPull = 0f
+        )
+        for (i in 0..10) {
+            val v = i / 10f
+            val out = FilmMath.render(gray(v), quiet, null, uvCenter, seedTime)
+            assertEquals("analog-physics defaults changed the image at $v", v, FilmMath.luma(out), 1e-4f)
+        }
+    }
+
+    @Test
+    fun pushPullCouplesExposureGrainAndToeDrift() {
+        val base = neutralQuiet()
+        val pushed = base.copy(pushPull = 2f, grain = 0.3f)
+        val pulled = base.copy(pushPull = -2f)
+
+        val mid0 = FilmMath.luma(FilmMath.render(gray(0.5f), base, null, uvCenter, seedTime))
+        val midP = FilmMath.luma(FilmMath.render(gray(0.5f), pushed, null, uvCenter, seedTime))
+        val midL = FilmMath.luma(FilmMath.render(gray(0.5f), pulled, null, uvCenter, seedTime))
+        assertTrue("push must speed up the film ($midP vs $mid0)", midP > mid0 + 0.05f)
+        assertTrue("pull must slow the film down ($midL vs $mid0)", midL < mid0 - 0.05f)
+
+        // Pushed shadow toe drifts olive-cool: green above red in deep shadows.
+        val shadow = FilmMath.render(gray(0.05f), pushed, null, uvCenter, seedTime)
+        assertTrue(
+            "pushed toe must go olive (r=${shadow[0]} g=${shadow[1]})",
+            shadow[1] > shadow[0] + 0.01f
+        )
+
+        // Push coarsens the emulsion: effGrainSize grows, so the grain's spatial cell
+        // grid gets bigger. Measured as grain-driven value changes along a fine
+        // horizontal scan — chunkier cells flip LESS often per unit distance.
+        fun grainTransitions(look: LookParams): Int {
+            val plain = look.copy(grain = 0f)
+            var transitions = 0
+            for (iy in 0..7) {
+                var prev = 0f
+                for (ix in 0 until 64) {
+                    val uv = floatArrayOf(0.05f + ix * 0.00031f, iy / 8f + 0.03f)
+                    val d = FilmMath.luma(FilmMath.render(gray(0.5f), look, null, uv, seedTime)) -
+                        FilmMath.luma(FilmMath.render(gray(0.5f), plain, null, uv, seedTime))
+                    if (ix > 0 && abs(d - prev) > 1e-6f) transitions++
+                    prev = d
+                }
+            }
+            return transitions
+        }
+        val fineTransitions = grainTransitions(base.copy(grain = 0.3f))
+        val pushedTransitions = grainTransitions(pushed)
+        assertTrue(
+            "pushed grain cells must be coarser ($pushedTransitions vs $fineTransitions)",
+            pushedTransitions < fineTransitions * 0.85f
+        )
+    }
+
+    @Test
+    fun paperDmaxFloorIsChannelSkewedAndToeOnly() {
+        val base = neutralQuiet()
+        val dmax = base.copy(paperDmaxTint = 1f)
+        val black = FilmMath.render(gray(0f), dmax, null, uvCenter, seedTime)
+        assertTrue("Dmax floor must be channel-skewed cool (b>g>r)", black[2] > black[1] && black[1] > black[0])
+        assertTrue("Dmax floor must lift the toe", FilmMath.luma(black) > 0.02f)
+        val mid = FilmMath.render(gray(0.5f), dmax, null, uvCenter, seedTime)
+        val mid0 = FilmMath.render(gray(0.5f), base, null, uvCenter, seedTime)
+        assertEquals("Dmax must not touch anything above 0.35 luma", 0f, FilmMath.rampDistance(mid, mid0), 1e-4f)
+    }
+
+    @Test
+    fun contrastGatedHalationSuppressesFlatSkies() {
+        val sky = gray(0.9f)
+        val ungated = neutralQuiet().copy(halation = 0.5f)
+        val gated = ungated.copy(halationContrast = 1f)
+        val flat0 = FilmMath.render(sky, ungated, null, uvCenter, seedTime)
+        val flat1 = FilmMath.render(sky, gated, null, uvCenter, seedTime)
+        // Flat field has no local highlight edge: the tight core gate closes, so the
+        // overall glow add must shrink (wide crimson ring alone is weaker than core+wide).
+        assertTrue(
+            "gated halation must not blanket a flat sky ($flat1 vs $flat0)",
+            FilmMath.luma(flat1) < FilmMath.luma(flat0) - 0.01f
+        )
+        // At halationContrast = 0 the classic path must be untouched.
+        val off = ungated.copy(halationContrast = 0f)
+        assertEquals(
+            "halationContrast=0 must render exactly the old single-tap path",
+            0f, FilmMath.rampDistance(FilmMath.render(sky, off, null, uvCenter, seedTime), flat0), 0f
+        )
+    }
+
+    @Test
+    fun clumpedGrainWeightsShadowDensity() {
+        val grainy = neutralQuiet().copy(grain = 0.4f)
+        val clumped = grainy.copy(grainClump = 1f)
+        fun devFromSmooth(look: LookParams, v: Float): Float {
+            // Deviation from the clump-off render measured per identical uv cell.
+            var acc = 0f
+            var n = 0
+            for (ix in 0..5) for (iy in 0..5) {
+                val uv = floatArrayOf(ix / 5f, iy / 5f)
+                acc += abs(
+                    FilmMath.luma(FilmMath.render(gray(v), clumped, null, uv, seedTime)) -
+                        FilmMath.luma(FilmMath.render(gray(v), grainy, null, uv, seedTime))
+                )
+                n++
+            }
+            return acc / n
+        }
+        val shadowDev = devFromSmooth(clumped, 0.2f)
+        val highlightDev = devFromSmooth(clumped, 0.85f)
+        assertTrue(
+            "clumping must concentrate in shadows (sh=$shadowDev hi=$highlightDev)",
+            shadowDev > highlightDev * 2f
+        )
     }
 }

@@ -1800,6 +1800,153 @@
 
                 </LinearLayout>
 
+                <!-- ======== Advanced analog physics ======== -->
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:fontFamily="monospace"
+                    android:letterSpacing="0.14"
+                    android:paddingHorizontal="4dp"
+                    android:text="ANALOG PHYSICS"
+                    android:textColor="@color/phos_text_muted"
+                    android:textSize="9sp" />
+
+                <!--Slider: Grain Clump-->
+                <LinearLayout style="@style/ParamCard">
+
+                    <LinearLayout style="@style/ParamHeader">
+
+                        <TextView
+                            android:id="@+id/labelGrainClump"
+                            style="@style/ParamLabel"
+                            android:text="CLUMP" />
+
+                        <EditText
+                            android:id="@+id/tvGrainClumpValue"
+                            style="@style/ValuePill"
+                            android:text="0" />
+
+                    </LinearLayout>
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderGrainClump"
+                        style="@style/PhosSlider"
+                        android:stepSize="1"
+                        android:value="0"
+                        android:valueFrom="0"
+                        android:valueTo="100" />
+
+                </LinearLayout>
+
+                <!--Slider: Contrast-Gated Halation-->
+                <LinearLayout style="@style/ParamCard">
+
+                    <LinearLayout style="@style/ParamHeader">
+
+                        <TextView
+                            android:id="@+id/labelHalationContrast"
+                            style="@style/ParamLabel"
+                            android:text="EDGE HALO" />
+
+                        <EditText
+                            android:id="@+id/tvHalationContrastValue"
+                            style="@style/ValuePill"
+                            android:text="0" />
+
+                    </LinearLayout>
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderHalationContrast"
+                        style="@style/PhosSlider"
+                        android:stepSize="1"
+                        android:value="0"
+                        android:valueFrom="0"
+                        android:valueTo="100" />
+
+                </LinearLayout>
+
+                <!--Slider: Print-Paper Dmax-->
+                <LinearLayout style="@style/ParamCard">
+
+                    <LinearLayout style="@style/ParamHeader">
+
+                        <TextView
+                            android:id="@+id/labelPaperDmax"
+                            style="@style/ParamLabel"
+                            android:text="PAPER DMAX" />
+
+                        <EditText
+                            android:id="@+id/tvPaperDmaxValue"
+                            style="@style/ValuePill"
+                            android:text="0" />
+
+                    </LinearLayout>
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderPaperDmax"
+                        style="@style/PhosSlider"
+                        android:stepSize="1"
+                        android:value="0"
+                        android:valueFrom="0"
+                        android:valueTo="100" />
+
+                </LinearLayout>
+
+                <!--Slider: Corner Softness-->
+                <LinearLayout style="@style/ParamCard">
+
+                    <LinearLayout style="@style/ParamHeader">
+
+                        <TextView
+                            android:id="@+id/labelCornerSoftness"
+                            style="@style/ParamLabel"
+                            android:text="CORNER SFT" />
+
+                        <EditText
+                            android:id="@+id/tvCornerSoftnessValue"
+                            style="@style/ValuePill"
+                            android:text="0" />
+
+                    </LinearLayout>
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderCornerSoftness"
+                        style="@style/PhosSlider"
+                        android:stepSize="1"
+                        android:value="0"
+                        android:valueFrom="0"
+                        android:valueTo="100" />
+
+                </LinearLayout>
+
+                <!--Slider: Push/Pull (coupled chemistry, -2..+2 stops)-->
+                <LinearLayout style="@style/ParamCard">
+
+                    <LinearLayout style="@style/ParamHeader">
+
+                        <TextView
+                            android:id="@+id/labelPushPull"
+                            style="@style/ParamLabel"
+                            android:text="PUSH/PULL" />
+
+                        <EditText
+                            android:id="@+id/tvPushPullValue"
+                            style="@style/ValuePill"
+                            android:text="0.0" />
+
+                    </LinearLayout>
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderPushPull"
+                        style="@style/PhosSlider"
+                        android:stepSize="5"
+                        android:value="0"
+                        android:valueFrom="-200"
+                        android:valueTo="200" />
+
+                </LinearLayout>
+
                 </LinearLayout>
             </ScrollView>
 

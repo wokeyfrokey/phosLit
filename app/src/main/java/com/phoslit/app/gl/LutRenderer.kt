@@ -142,6 +142,11 @@ class LutRenderer(
     private var compositeSplitBalanceLoc = -1
     private var compositeSplitActiveLoc = -1
     private var compositeBypassLoc = -1
+    private var compositeGrainClumpLoc = -1
+    private var compositeHalationContrastLoc = -1
+    private var compositePaperDmaxLoc = -1
+    private var compositeCornerSoftnessLoc = -1
+    private var compositePushPullLoc = -1
 
     // Sensor preview buffer dimensions (for uTexelSize in the micro-softness tap).
     @Volatile
@@ -368,6 +373,12 @@ class LutRenderer(
         GLES30.glUniform1f(compositeSplitHighlightSatLoc, look.splitHighlightSat.coerceIn(0f, 1f))
         GLES30.glUniform1f(compositeSplitBalanceLoc, look.splitBalance.coerceIn(-1f, 1f))
         GLES30.glUniform1f(compositeSplitActiveLoc, if (look.isSplitNeutral()) 0f else 1f)
+        // Advanced analog physics (all zero = previous build, bit-identical path).
+        GLES30.glUniform1f(compositeGrainClumpLoc, look.grainClump.coerceIn(0f, 1f))
+        GLES30.glUniform1f(compositeHalationContrastLoc, look.halationContrast.coerceIn(0f, 1f))
+        GLES30.glUniform1f(compositePaperDmaxLoc, look.paperDmaxTint.coerceIn(0f, 1f))
+        GLES30.glUniform1f(compositeCornerSoftnessLoc, look.cornerSoftness.coerceIn(0f, 1f))
+        GLES30.glUniform1f(compositePushPullLoc, look.pushPull.coerceIn(-2f, 2f))
         GLES30.glUniform1f(compositeBypassLoc, if (bypass) 1f else 0f)
 
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
@@ -559,6 +570,11 @@ class LutRenderer(
         compositeSplitBalanceLoc = GLES30.glGetUniformLocation(compositeProgram, "uSplitBalance")
         compositeSplitActiveLoc = GLES30.glGetUniformLocation(compositeProgram, "uSplitActive")
         compositeBypassLoc = GLES30.glGetUniformLocation(compositeProgram, "uBeforeAfterBypass")
+        compositeGrainClumpLoc = GLES30.glGetUniformLocation(compositeProgram, "uGrainClump")
+        compositeHalationContrastLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationContrast")
+        compositePaperDmaxLoc = GLES30.glGetUniformLocation(compositeProgram, "uPaperDmaxTint")
+        compositeCornerSoftnessLoc = GLES30.glGetUniformLocation(compositeProgram, "uCornerSoftness")
+        compositePushPullLoc = GLES30.glGetUniformLocation(compositeProgram, "uPushPull")
     }
 
     private fun setupCameraTexture() {
@@ -954,6 +970,11 @@ uniform float uSplitHighlightHue;
 uniform float uSplitHighlightSat;
 uniform float uSplitBalance;
 uniform float uSplitActive;
+uniform float uGrainClump;
+uniform float uHalationContrast;
+uniform float uPaperDmaxTint;
+uniform float uCornerSoftness;
+uniform float uPushPull;
 uniform float uBeforeAfterBypass;
 
 out vec4 fragColor;
@@ -1002,6 +1023,16 @@ void main() {
         return;
     }
 
+    // --- 0b) Coupled push/pull chemistry: one dial drives the whole develop recipe
+    //         the way a lab change would — speed, midtone slope, emulsion coarseness,
+    //         shoulder tightness. At 0 every effective value equals its raw uniform,
+    //         so the neutral path is bit-identical to the pre-push/pull build.
+    float effExposureEv = uExposureEv + uPushPull * 0.35;
+    float effContrast = uContrast * (1.0 + uPushPull * 0.14);
+    float effGrainSize = uGrainSize * (1.0 + max(uPushPull, 0.0) * 0.25);
+    float effGrain = uGrain + max(uPushPull, 0.0) * 0.05;
+    float effRolloff = uHighlightRolloff * (1.0 + uPushPull * 0.18);
+
     // --- 1) Lens input: edge-weighted radial chromatic aberration (R/B split, sharp center).
     vec3 baseColor;
     if (uChromaAberration > 0.001) {
@@ -1016,8 +1047,13 @@ void main() {
 
     // --- 1b) Vintage glass micro-softness: 4-tap sub-texel radial blend that melts
     //         modern sensor micro-sharpening (uncoated 1980s glass feel) BEFORE tone.
+    //         uCornerSoftness turns this into real lens geometry: the tap radius scales
+    //         with r^2 from the frame center, so the middle ~60% keeps its micro-contrast
+    //         while the outer corners surrender sharpness like legacy rangefinder glass.
     if (uLensSoftness > 0.001) {
-        highp vec2 soft = uTexelSize * 0.75;
+        vec2 scD = vScreenUv - 0.5;
+        float csScale = mix(1.0, min(dot(scD, scD) * 4.5, 1.0), uCornerSoftness);
+        highp vec2 soft = uTexelSize * 0.75 * csScale;
         vec3 softSum = texture(uCameraTex, vCameraUv + vec2(soft.x, 0.0)).rgb
             + texture(uCameraTex, vCameraUv - vec2(soft.x, 0.0)).rgb
             + texture(uCameraTex, vCameraUv + vec2(0.0, soft.y)).rgb
@@ -1027,7 +1063,7 @@ void main() {
 
     // --- 2) Basic tone: Exposure -> Brightness -> Warmth/Tint -> Contrast ->
     //        Highlights/Shadows -> Whites/Blacks -> Dehaze -> Clarity.
-    baseColor *= exp2(uExposureEv);
+    baseColor *= exp2(effExposureEv);
     baseColor += uBrightness;
     baseColor.r *= (1.0 + uWarmth * 0.15);
     baseColor.b *= (1.0 - uWarmth * 0.15);
@@ -1036,7 +1072,7 @@ void main() {
         baseColor.b *= (1.0 + uTint * 0.07);
         baseColor.g *= (1.0 - uTint * 0.14);
     }
-    baseColor = (baseColor - 0.5) * uContrast + 0.5;
+    baseColor = (baseColor - 0.5) * effContrast + 0.5;
     float toneLuma = dot(clamp(baseColor, 0.0, 1.0), LUMA_W);
     float hiMask = smoothstep(0.5, 1.0, toneLuma);
     float shMask = 1.0 - smoothstep(0.0, 0.5, toneLuma);
@@ -1066,6 +1102,15 @@ void main() {
         baseColor = clamp(baseColor, 0.0, 1.0);
     }
 
+    // --- 2a''') Pushed shadow-toe tint drift: over-developed film does not just get
+    //            denser, its thin shadow dyes go olive-cool (developer exhaustion in the
+    //            toe). Only on pushes, masked below ~0.4 luma, tiny by design.
+    if (uPushPull > 0.001) {
+        float ppLuma = dot(clamp(baseColor, 0.0, 1.0), LUMA_W);
+        float ppToe = 1.0 - smoothstep(0.0, 0.4, ppLuma);
+        baseColor += vec3(-0.015, 0.010, -0.005) * uPushPull * ppToe;
+    }
+
     // --- 2b) Tone curve from the CPU-baked 256x1 ramp (r=luma, g=red, b=green, a=blue):
     //         per-channel splines first, then the luma curve as a hue-preserving gain.
     if (uCurveActive > 0.5) {
@@ -1080,9 +1125,30 @@ void main() {
 
     // --- 3) Optical glow from the shared 1/4-res blurred highlight buffer:
     //        halation = red-orange scatter, bloom = neutral Pro-Mist diffusion.
+    //        uHalationContrast upgrades this to physical two-layer halation:
+    //        * a tight hot core gated on LOCAL highlight contrast (glow field vs. base
+    //          luma) so flat blown skies never bleed pink while lamp edges still bite;
+    //        * a wider deep-crimson base-bounce ring sampled around the quarter-res
+    //          texel footprint — the reflection off the film base / pressure plate.
+    //        At uHalationContrast = 0 the old single-tap path runs verbatim.
     if (uHalation > 0.001 || uBloom > 0.001) {
         vec3 glow = texture(uHalationTex, vScreenUv).rgb;
-        baseColor += glow * vec3(1.0, 0.24, 0.04) * (uHalation * 1.15);
+        if (uHalation > 0.001 && uHalationContrast > 0.001) {
+            float hBase = dot(clamp(baseColor, 0.0, 1.0), LUMA_W);
+            float hGlow = dot(glow, LUMA_W);
+            float edgeDiff = clamp((hGlow - hBase) * 3.0, 0.0, 1.0);
+            float haloGate = mix(1.0, edgeDiff, uHalationContrast);
+            vec2 wOff = uTexelSize * 6.0;
+            vec3 wide = (
+                texture(uHalationTex, vScreenUv + vec2(wOff.x, wOff.y)).rgb +
+                texture(uHalationTex, vScreenUv + vec2(-wOff.x, wOff.y)).rgb +
+                texture(uHalationTex, vScreenUv + vec2(wOff.x, -wOff.y)).rgb +
+                texture(uHalationTex, vScreenUv + vec2(-wOff.x, -wOff.y)).rgb) * 0.25;
+            baseColor += glow * vec3(1.0, 0.24, 0.04) * (uHalation * 1.15 * haloGate);
+            baseColor += wide * vec3(0.95, 0.10, 0.03) * (uHalation * uHalationContrast * 0.90);
+        } else {
+            baseColor += glow * vec3(1.0, 0.24, 0.04) * (uHalation * 1.15);
+        }
         baseColor += glow * (uBloom * 0.45);
         baseColor = clamp(baseColor, 0.0, 1.0);
     }
@@ -1093,18 +1159,18 @@ void main() {
     //         clipping into flat digital white blocks. Endpoint-preserving: pure
     //         white still prints white, the SLOPE around it is what softens.
     //         Tinted faintly warm: print emulsion whites are never neutral.
-    if (uHighlightRolloff > 0.001) {
+    if (effRolloff > 0.001) {
         float shoulderLuma = dot(baseColor, LUMA_W);
         if (shoulderLuma > 0.65) {
             float t = (shoulderLuma - 0.65) / 0.35;
-            float a = uHighlightRolloff * 1.9;
+            float a = effRolloff * 1.9;
             float cT = t / (1.0 + a * t);
             float c1 = 1.0 / (1.0 + a);
             float hRaw = cT / c1;
             float h = t + (hRaw - t) * smoothstep(0.0, 0.40, t);
             float targetLuma = 0.65 + 0.35 * h;
             baseColor *= targetLuma / max(shoulderLuma, 1e-4);
-            baseColor += vec3(0.014, 0.006, 0.0) * h * uHighlightRolloff;
+            baseColor += vec3(0.014, 0.006, 0.0) * h * effRolloff;
             baseColor = clamp(baseColor, 0.0, 1.0);
         }
     }
@@ -1186,19 +1252,30 @@ void main() {
     // --- 5) Emulsion finish: luminance-weighted organic grain (midtone bell curve,
     //        cell size driven by grainSize) -> RGB dye-cloud speckle -> light leak
     //        -> matte fade -> vignette.
-    if (uGrain > 0.001) {
-        highp vec2 grainCell = floor(vScreenUv * (900.0 / uGrainSize));
+    if (effGrain > 0.001) {
+        highp vec2 grainCell = floor(vScreenUv * (900.0 / effGrainSize));
         highp float n = hash12(grainCell + fract(uTime) * 257.0) - 0.5;
         float grainLuma = dot(clamp(color, 0.0, 1.0), LUMA_W);
         float grainWeight = 0.25 + 3.0 * grainLuma * (1.0 - grainLuma);
-        color += vec3(n * uGrain * grainWeight * 0.42);
+        // uGrainClump: real developer clumping is density-dependent — underexposed
+        // shadows show coarse silver-halide aggregates on top of the fine crystals.
+        // A second, much coarser hash octave is blended in with a shadow-weighted
+        // crossfade (full fine grain at the highlights, clustered at the toe).
+        if (uGrainClump > 0.001) {
+            highp vec2 clumpCell = floor(vScreenUv * (320.0 / effGrainSize));
+            highp float nc = hash12(
+                clumpCell + vec2(31.7, 57.1) + fract(uTime) * 91.0) - 0.5;
+            float clumpWeight = uGrainClump * (1.0 - grainLuma) * 0.65;
+            n = n * (1.0 - clumpWeight * 0.5) + nc * clumpWeight;
+        }
+        color += vec3(n * effGrain * grainWeight * 0.42);
     }
 
     // --- 5b) RGB dye-cloud grain: per-channel silver-halide speckle (C-41 blue
     //         layer coarsest, green finest), clustered in midtones + shadows like
     //         a scanned color negative instead of uniform monochrome static.
     if (uColorGrain > 0.001) {
-        highp vec2 dyeCell = floor(vScreenUv * (820.0 / uGrainSize));
+        highp vec2 dyeCell = floor(vScreenUv * (820.0 / effGrainSize));
         highp float dyeSeed = fract(uTime) * 257.0;
         highp float nr = hash12(dyeCell + dyeSeed + vec2(0.0, 0.0)) - 0.5;
         highp float ng = hash12(dyeCell + dyeSeed + vec2(31.7, 11.3)) - 0.5;
@@ -1233,14 +1310,29 @@ void main() {
         color += vec3(1.0, 0.985, 0.965) * (uBlackFloor * 0.13 * toe * toe);
     }
 
-    if (uFade > 0.001) {
-        color = color * (1.0 - uFade * 0.14) + (uFade * 0.10);
+    // uPaperDmaxTint separates the two jobs one fade slider used to ruin together:
+    // flat washout (uFade, exposure-like contrast drop across the whole ramp) vs. the
+    // print's Dmax (uPaperDmaxTint, a channel-skewed cool/olive paper-base floor that
+    // lives ONLY under 0.35 luma). A fiber print's blacks are never neutral grey.
+    if (uFade > 0.001 || uPaperDmaxTint > 0.001) {
+        float dmaxLuma = dot(clamp(color, 0.0, 1.0), LUMA_W);
+        vec3 dmaxFloor = vec3(0.035, 0.045, 0.052)
+            * uPaperDmaxTint * (1.0 - smoothstep(0.0, 0.35, dmaxLuma));
+        color = color * (1.0 - uFade * 0.14) + (uFade * 0.10) + dmaxFloor;
     }
 
+    // Corner darkening with uCornerSoftness-driven cat-eye eccentricity: the horizontal
+    // squeeze + r^4 term makes extreme corners fall faster than mid-edges, the way a
+    // barrel-lens vignette actually looks instead of a symmetric digital falloff.
     if (uVignette > 0.001) {
-        vec2 centered = vScreenUv - 0.5;
+        vec2 centered = (vScreenUv - 0.5) * vec2(
+            mix(1.0, 1.12, uCornerSoftness),
+            mix(1.0, 0.92, uCornerSoftness)
+        );
         float distSq = dot(centered, centered);
-        float vig = clamp(1.0 - distSq * uVignette * 2.4, 0.0, 1.0);
+        float vigFall = distSq * uVignette * 2.4
+            + uCornerSoftness * distSq * distSq * 1.8;
+        float vig = clamp(1.0 - vigFall, 0.0, 1.0);
         color *= vig;
     }
 

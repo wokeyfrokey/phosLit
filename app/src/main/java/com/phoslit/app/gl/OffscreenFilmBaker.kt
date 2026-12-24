@@ -118,6 +118,11 @@ class OffscreenFilmBaker {
     private var compositeSplitBalanceLoc = -1
     private var compositeSplitActiveLoc = -1
     private var compositeBypassLoc = -1
+    private var compositeGrainClumpLoc = -1
+    private var compositeHalationContrastLoc = -1
+    private var compositePaperDmaxLoc = -1
+    private var compositeCornerSoftnessLoc = -1
+    private var compositePushPullLoc = -1
 
     // Scratch staging for the 8-band HSL vec3 uniform array (bake thread only).
     private val hslUniform = FloatArray(24)
@@ -425,6 +430,11 @@ class OffscreenFilmBaker {
         compositeSplitBalanceLoc = GLES30.glGetUniformLocation(compositeProgram, "uSplitBalance")
         compositeSplitActiveLoc = GLES30.glGetUniformLocation(compositeProgram, "uSplitActive")
         compositeBypassLoc = GLES30.glGetUniformLocation(compositeProgram, "uBeforeAfterBypass")
+        compositeGrainClumpLoc = GLES30.glGetUniformLocation(compositeProgram, "uGrainClump")
+        compositeHalationContrastLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationContrast")
+        compositePaperDmaxLoc = GLES30.glGetUniformLocation(compositeProgram, "uPaperDmaxTint")
+        compositeCornerSoftnessLoc = GLES30.glGetUniformLocation(compositeProgram, "uCornerSoftness")
+        compositePushPullLoc = GLES30.glGetUniformLocation(compositeProgram, "uPushPull")
 
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
@@ -671,6 +681,13 @@ class OffscreenFilmBaker {
                 GLES30.glUniform1f(compositeSplitHighlightSatLoc, look.splitHighlightSat.coerceIn(0f, 1f))
                 GLES30.glUniform1f(compositeSplitBalanceLoc, look.splitBalance.coerceIn(-1f, 1f))
                 GLES30.glUniform1f(compositeSplitActiveLoc, if (look.isSplitNeutral()) 0f else 1f)
+                // Advanced analog physics — same clamps as LutRenderer for parity;
+                // the baker's uTexelSize (source space) also drives the halation wide-ring taps.
+                GLES30.glUniform1f(compositeGrainClumpLoc, look.grainClump.coerceIn(0f, 1f))
+                GLES30.glUniform1f(compositeHalationContrastLoc, look.halationContrast.coerceIn(0f, 1f))
+                GLES30.glUniform1f(compositePaperDmaxLoc, look.paperDmaxTint.coerceIn(0f, 1f))
+                GLES30.glUniform1f(compositeCornerSoftnessLoc, look.cornerSoftness.coerceIn(0f, 1f))
+                GLES30.glUniform1f(compositePushPullLoc, look.pushPull.coerceIn(-2f, 2f))
                 GLES30.glUniform1f(compositeBypassLoc, 0f)
 
                 GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)

@@ -113,8 +113,16 @@ object FilmMath {
         val l = look.clamped()
         val c = input.copyOf()
 
+        // 0b) Coupled push/pull chemistry — mirrors the shader's eff* derivation exactly.
+        val push = l.pushPull
+        val effExposureEv = l.exposureEv + push * 0.35f
+        val effContrast = l.contrast * (1f + push * 0.14f)
+        val effGrainSize = l.grainSize * (1f + maxOf(push, 0f) * 0.25f)
+        val effGrain = l.grain + maxOf(push, 0f) * 0.05f
+        val effRolloff = l.highlightRolloff * (1f + push * 0.18f)
+
         // 2) Basic tone (identical order to the shader).
-        val ev = exp(l.exposureEv * ln2)
+        val ev = exp(effExposureEv * ln2)
         c[0] *= ev; c[1] *= ev; c[2] *= ev
         c[0] += l.brightness; c[1] += l.brightness; c[2] += l.brightness
         c[0] *= 1f + l.warmth * 0.15f
@@ -124,7 +132,7 @@ object FilmMath {
             c[2] *= 1f + l.tint * 0.07f
             c[1] *= 1f - l.tint * 0.14f
         }
-        for (i in 0..2) c[i] = (c[i] - 0.5f) * l.contrast + 0.5f
+        for (i in 0..2) c[i] = (c[i] - 0.5f) * effContrast + 0.5f
         val toneLuma = luma(floatArrayOf(c[0].coerceIn(0f, 1f), c[1].coerceIn(0f, 1f), c[2].coerceIn(0f, 1f)))
         val hiMask = smooth(0.5f, 1.0f, toneLuma)
         val shMask = 1f - smooth(0f, 0.5f, toneLuma)
@@ -156,6 +164,15 @@ object FilmMath {
         //       approximation as the glow header makes lowFreq == color, so it is a
         //       documented no-op for flat synthetic ramps and intentionally skipped.
 
+        // 2a''') Pushed shadow-toe olive drift (pushes only, masked below 0.4 luma).
+        if (l.pushPull > 0.001f) {
+            val ppLuma = luma(floatArrayOf(c[0].coerceIn(0f, 1f), c[1].coerceIn(0f, 1f), c[2].coerceIn(0f, 1f)))
+            val ppToe = 1f - smooth(0f, 0.4f, ppLuma)
+            c[0] += -0.015f * l.pushPull * ppToe
+            c[1] += 0.010f * l.pushPull * ppToe
+            c[2] += -0.005f * l.pushPull * ppToe
+        }
+
         // 2b) Tone curves: per-channel splines first, then the luma curve as a
         //     hue-preserving gain (linear ramp sampling == spline evaluation here).
         if (!l.isCurveIdentity()) {
@@ -175,17 +192,35 @@ object FilmMath {
         // 3) Glow (uniform-field approximation of the blurred threshold).
         if (l.halation > 0.001f || l.bloom > 0.001f) {
             val glow = smooth(0.72f, 1.0f, luma(c))
-            c[0] = (c[0] + glow * c[0] * (1f * l.halation * 1.15f + l.bloom * 0.45f)).coerceIn(0f, 1f)
-            c[1] = (c[1] + glow * c[1] * (0.24f * l.halation * 1.15f + l.bloom * 0.45f)).coerceIn(0f, 1f)
-            c[2] = (c[2] + glow * c[2] * (0.04f * l.halation * 1.15f + l.bloom * 0.45f)).coerceIn(0f, 1f)
+            if (l.halation > 0.001f && l.halationContrast > 0.001f) {
+                // Flat-field glow == c * glow, so glowLuma - baseLuma <= 0 always and the
+                // tight core gate closes (no local edge to bloom off); the wide crimson
+                // base-bounce ring samples the same flat field. Documented approximation.
+                val hBase = luma(c)
+                val hGlow = glow * hBase
+                val edgeDiff = ((hGlow - hBase) * 3f).coerceIn(0f, 1f)
+                val haloGate = 1f + (edgeDiff - 1f) * l.halationContrast
+                val coreMul = l.halation * 1.15f * haloGate
+                val wideMul = l.halation * l.halationContrast * 0.90f
+                c[0] = (c[0] + glow * c[0] * (1.0f * coreMul + 0.95f * wideMul) +
+                    glow * c[0] * l.bloom * 0.45f).coerceIn(0f, 1f)
+                c[1] = (c[1] + glow * c[1] * (0.24f * coreMul + 0.10f * wideMul) +
+                    glow * c[1] * l.bloom * 0.45f).coerceIn(0f, 1f)
+                c[2] = (c[2] + glow * c[2] * (0.04f * coreMul + 0.03f * wideMul) +
+                    glow * c[2] * l.bloom * 0.45f).coerceIn(0f, 1f)
+            } else {
+                c[0] = (c[0] + glow * c[0] * (1f * l.halation * 1.15f + l.bloom * 0.45f)).coerceIn(0f, 1f)
+                c[1] = (c[1] + glow * c[1] * (0.24f * l.halation * 1.15f + l.bloom * 0.45f)).coerceIn(0f, 1f)
+                c[2] = (c[2] + glow * c[2] * (0.04f * l.halation * 1.15f + l.bloom * 0.45f)).coerceIn(0f, 1f)
+            }
         }
 
         // 3b) Filmic highlight shoulder (endpoint-preserving rational curve).
-        if (l.highlightRolloff > 0.001f) {
+        if (effRolloff > 0.001f) {
             val shoulderLuma = luma(c)
             if (shoulderLuma > 0.65f) {
                 val t = (shoulderLuma - 0.65f) / 0.35f
-                val a = l.highlightRolloff * 1.9f
+                val a = effRolloff * 1.9f
                 val cT = t / (1f + a * t)
                 val c1 = 1f / (1f + a)
                 val hRaw = cT / c1
@@ -193,8 +228,8 @@ object FilmMath {
                 val targetLuma = 0.65f + 0.35f * h
                 val gain = targetLuma / max(shoulderLuma, 1e-4f)
                 c[0] = c[0] * gain; c[1] = c[1] * gain; c[2] = c[2] * gain
-                c[0] += 0.014f * h * l.highlightRolloff
-                c[1] += 0.006f * h * l.highlightRolloff
+                c[0] += 0.014f * h * effRolloff
+                c[1] += 0.006f * h * effRolloff
                 for (i in 0..2) c[i] = c[i].coerceIn(0f, 1f)
             }
         }
@@ -273,20 +308,28 @@ object FilmMath {
         }
 
         // 5) Organic grain.
-        if (l.grain > 0.001f) {
-            val gx = floor(uv[0] * (900f / l.grainSize))
-            val gy = floor(uv[1] * (900f / l.grainSize))
+        if (effGrain > 0.001f) {
+            val gx = floor(uv[0] * (900f / effGrainSize))
+            val gy = floor(uv[1] * (900f / effGrainSize))
             val seed = fract(time) * 257f
-            val n = hash12(gx + seed, gy + seed) - 0.5f
+            var n = hash12(gx + seed, gy + seed) - 0.5f
             val gl = luma(floatArrayOf(c[0].coerceIn(0f, 1f), c[1].coerceIn(0f, 1f), c[2].coerceIn(0f, 1f)))
+            if (l.grainClump > 0.001f) {
+                val cx = floor(uv[0] * (320f / effGrainSize)) + 31.7f
+                val cy = floor(uv[1] * (320f / effGrainSize)) + 57.1f
+                val cseed = fract(time) * 91f
+                val nc = hash12(cx + cseed, cy + cseed) - 0.5f
+                val clumpWeight = l.grainClump * (1f - gl) * 0.65f
+                n = n * (1f - clumpWeight * 0.5f) + nc * clumpWeight
+            }
             val w = 0.25f + 3f * gl * (1f - gl)
-            for (i in 0..2) c[i] += n * l.grain * w * 0.42f
+            for (i in 0..2) c[i] += n * effGrain * w * 0.42f
         }
 
         // 5b) RGB dye-cloud grain.
         if (l.colorGrain > 0.001f) {
-            val dx = floor(uv[0] * (820f / l.grainSize))
-            val dy = floor(uv[1] * (820f / l.grainSize))
+            val dx = floor(uv[0] * (820f / effGrainSize))
+            val dy = floor(uv[1] * (820f / effGrainSize))
             val seed = fract(time) * 257f
             val nr = hash12(dx + seed, dy + seed) - 0.5f
             val ng = hash12(dx + seed + 31.7f, dy + seed + 11.3f) - 0.5f
@@ -322,16 +365,22 @@ object FilmMath {
             c[2] += lift * 0.965f
         }
 
-        // 6) Matte fade.
-        if (l.fade > 0.001f) {
-            for (i in 0..2) c[i] = c[i] * (1f - l.fade * 0.14f) + l.fade * 0.10f
+        // 6) Matte fade + print-paper Dmax floor (channel-skewed, toe-only).
+        if (l.fade > 0.001f || l.paperDmaxTint > 0.001f) {
+            val dmaxLuma = luma(floatArrayOf(c[0].coerceIn(0f, 1f), c[1].coerceIn(0f, 1f), c[2].coerceIn(0f, 1f)))
+            val dmaxToe = 1f - smooth(0f, 0.35f, dmaxLuma)
+            c[0] = c[0] * (1f - l.fade * 0.14f) + l.fade * 0.10f + 0.035f * l.paperDmaxTint * dmaxToe
+            c[1] = c[1] * (1f - l.fade * 0.14f) + l.fade * 0.10f + 0.045f * l.paperDmaxTint * dmaxToe
+            c[2] = c[2] * (1f - l.fade * 0.14f) + l.fade * 0.10f + 0.052f * l.paperDmaxTint * dmaxToe
         }
 
-        // 7) Vignette.
+        // 7) Vignette (with cat-eye eccentricity driven by cornerSoftness).
         if (l.vignette > 0.001f) {
-            val dx = uv[0] - 0.5f
-            val dy = uv[1] - 0.5f
-            val vig = (1f - (dx * dx + dy * dy) * l.vignette * 2.4f).coerceIn(0f, 1f)
+            val dx = (uv[0] - 0.5f) * (1f + 0.12f * l.cornerSoftness)
+            val dy = (uv[1] - 0.5f) * (1f - 0.08f * l.cornerSoftness)
+            val distSq = dx * dx + dy * dy
+            val vigFall = distSq * l.vignette * 2.4f + l.cornerSoftness * distSq * distSq * 1.8f
+            val vig = (1f - vigFall).coerceIn(0f, 1f)
             for (i in 0..2) c[i] *= vig
         }
 

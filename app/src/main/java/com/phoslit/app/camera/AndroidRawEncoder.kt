@@ -184,6 +184,12 @@ class AndroidRawEncoder(
                             put("curveRed", bandJson(look.curveRed))
                             put("curveGreen", bandJson(look.curveGreen))
                             put("curveBlue", bandJson(look.curveBlue))
+                            // Advanced analog physics.
+                            put("grainClump", look.grainClump.toDouble())
+                            put("halationContrast", look.halationContrast.toDouble())
+                            put("paperDmaxTint", look.paperDmaxTint.toDouble())
+                            put("cornerSoftness", look.cornerSoftness.toDouble())
+                            put("pushPull", look.pushPull.toDouble())
                         }
                     )
                 } else {

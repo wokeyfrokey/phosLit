@@ -66,7 +66,13 @@ data class FilmTemplate(
     val curveLuma: FloatArray = LookParams.IDENTITY_CURVE,
     val curveRed: FloatArray = LookParams.IDENTITY_CURVE,
     val curveGreen: FloatArray = LookParams.IDENTITY_CURVE,
-    val curveBlue: FloatArray = LookParams.IDENTITY_CURVE
+    val curveBlue: FloatArray = LookParams.IDENTITY_CURVE,
+    // Advanced analog physics (OPTICS tab tail). Neutral 0 = previous-build rendering.
+    val grainClump: Float = 0.0f,
+    val halationContrast: Float = 0.0f,
+    val paperDmaxTint: Float = 0.0f,
+    val cornerSoftness: Float = 0.0f,
+    val pushPull: Float = 0.0f
 ) {
     /** True while every grading-suite field sits at its neutral value. */
     fun isGradingNeutral(): Boolean =
@@ -118,7 +124,12 @@ data class FilmTemplate(
         curveLuma = curveLuma,
         curveRed = curveRed,
         curveGreen = curveGreen,
-        curveBlue = curveBlue
+        curveBlue = curveBlue,
+        grainClump = grainClump,
+        halationContrast = halationContrast,
+        paperDmaxTint = paperDmaxTint,
+        cornerSoftness = cornerSoftness,
+        pushPull = pushPull
     ).clamped()
 }
 
@@ -189,7 +200,12 @@ class TemplateStore(context: Context) {
                         curveLuma = optCurve(obj, "curveLuma"),
                         curveRed = optCurve(obj, "curveRed"),
                         curveGreen = optCurve(obj, "curveGreen"),
-                        curveBlue = optCurve(obj, "curveBlue")
+                        curveBlue = optCurve(obj, "curveBlue"),
+                        grainClump = obj.optDouble("grainClump", 0.0).toFloat().coerceIn(0f, 1f),
+                        halationContrast = obj.optDouble("halationContrast", 0.0).toFloat().coerceIn(0f, 1f),
+                        paperDmaxTint = obj.optDouble("paperDmaxTint", 0.0).toFloat().coerceIn(0f, 1f),
+                        cornerSoftness = obj.optDouble("cornerSoftness", 0.0).toFloat().coerceIn(0f, 1f),
+                        pushPull = obj.optDouble("pushPull", 0.0).toFloat().coerceIn(-2f, 2f)
                     )
                 )
             }
@@ -294,6 +310,11 @@ class TemplateStore(context: Context) {
                     put("curveRed", jsonArrayFrom(t.curveRed))
                     put("curveGreen", jsonArrayFrom(t.curveGreen))
                     put("curveBlue", jsonArrayFrom(t.curveBlue))
+                    put("grainClump", t.grainClump.toDouble())
+                    put("halationContrast", t.halationContrast.toDouble())
+                    put("paperDmaxTint", t.paperDmaxTint.toDouble())
+                    put("cornerSoftness", t.cornerSoftness.toDouble())
+                    put("pushPull", t.pushPull.toDouble())
                 }
             )
         }

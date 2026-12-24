@@ -498,6 +498,38 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // ---- Advanced analog physics (OPTICS tab tail) ----
+        binding.sliderGrainClump.addOnChangeListener { _, value, _ ->
+            binding.tvGrainClumpValue.setText(value.roundToInt().toString())
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(grainClump = value / 100f) }
+            }
+        }
+        binding.sliderHalationContrast.addOnChangeListener { _, value, _ ->
+            binding.tvHalationContrastValue.setText(value.roundToInt().toString())
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(halationContrast = value / 100f) }
+            }
+        }
+        binding.sliderPaperDmax.addOnChangeListener { _, value, _ ->
+            binding.tvPaperDmaxValue.setText(value.roundToInt().toString())
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(paperDmaxTint = value / 100f) }
+            }
+        }
+        binding.sliderCornerSoftness.addOnChangeListener { _, value, _ ->
+            binding.tvCornerSoftnessValue.setText(value.roundToInt().toString())
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(cornerSoftness = value / 100f) }
+            }
+        }
+        binding.sliderPushPull.addOnChangeListener { _, value, _ ->
+            binding.tvPushPullValue.setText(formatPushPull(value))
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(pushPull = value / 50f) }
+            }
+        }
+
         binding.labelBloom.setOnClickListener { binding.sliderBloom.value = 0f }
         binding.labelChroma.setOnClickListener { binding.sliderChroma.value = 0f }
         binding.labelGrainSize.setOnClickListener { binding.sliderGrainSize.value = 100f }
@@ -507,6 +539,11 @@ class MainActivity : AppCompatActivity() {
         binding.labelColorGrain.setOnClickListener { binding.sliderColorGrain.value = 0f }
         binding.labelLightLeak.setOnClickListener { binding.sliderLightLeak.value = 0f }
         binding.labelBlackFloor.setOnClickListener { binding.sliderBlackFloor.value = 0f }
+        binding.labelGrainClump.setOnClickListener { binding.sliderGrainClump.value = 0f }
+        binding.labelHalationContrast.setOnClickListener { binding.sliderHalationContrast.value = 0f }
+        binding.labelPaperDmax.setOnClickListener { binding.sliderPaperDmax.value = 0f }
+        binding.labelCornerSoftness.setOnClickListener { binding.sliderCornerSoftness.value = 0f }
+        binding.labelPushPull.setOnClickListener { binding.sliderPushPull.value = 0f }
 
         // ---- Grading suite sliders (Cube: whites/blacks; Color: presence + split; HSL: bands) ----
         binding.sliderWhites.addOnChangeListener { _, value, _ ->
@@ -651,19 +688,35 @@ class MainActivity : AppCompatActivity() {
         bindEditablePill(tvHslHueValue, sliderHslHue, formatter = ::formatSignedInt)
         bindEditablePill(tvHslSatValue, sliderHslSat, formatter = ::formatSignedInt)
         bindEditablePill(tvHslLumValue, sliderHslLum, formatter = ::formatSignedInt)
+        // Advanced analog physics pills (push/pull commits in stops: +1.5 -> slider 75).
+        bindEditablePill(tvGrainClumpValue, sliderGrainClump, formatter = plain)
+        bindEditablePill(tvHalationContrastValue, sliderHalationContrast, formatter = plain)
+        bindEditablePill(tvPaperDmaxValue, sliderPaperDmax, formatter = plain)
+        bindEditablePill(tvCornerSoftnessValue, sliderCornerSoftness, formatter = plain)
+        bindEditablePill(
+            tvPushPullValue,
+            sliderPushPull,
+            formatter = ::formatPushPull,
+            parse = { raw -> raw.toFloatOrNull()?.let { stops -> (stops * 50f).roundToInt().toFloat() } }
+        )
     }
+
+    /** Slider value (-200..200) -> signed stop label like "+1.5" / "-0.0". */
+    private fun formatPushPull(sliderValue: Float): String =
+        String.format(Locale.US, "%+.1f", sliderValue / 50f)
 
     private fun bindEditablePill(
         pill: EditText,
         slider: Slider,
         suffix: String = "",
+        parse: (String) -> Float? = { it.toFloatOrNull() },
         formatter: (Float) -> String,
     ) {
         val commit = {
-            val typed = pill.text.toString().trim()
+            val cleaned = pill.text.toString().trim()
                 .removeSuffix(suffix)
                 .replace(',', '.')
-                .toFloatOrNull()
+            val typed = parse(cleaned)
             if (typed != null) {
                 // Slider clamps to range and snaps to stepSize itself; its change
                 // listener then pushes the value to the draft look + viewfinder.
@@ -1190,6 +1243,11 @@ class MainActivity : AppCompatActivity() {
         binding.sliderColorGrain.value = (template.colorGrain * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
         binding.sliderLightLeak.value = (template.lightLeak * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
         binding.sliderBlackFloor.value = (template.blackFloor * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
+        binding.sliderGrainClump.value = (template.grainClump * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
+        binding.sliderHalationContrast.value = (template.halationContrast * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
+        binding.sliderPaperDmax.value = (template.paperDmaxTint * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
+        binding.sliderCornerSoftness.value = (template.cornerSoftness * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
+        binding.sliderPushPull.value = (template.pushPull * 50f).roundToInt().toFloat().coerceIn(-200f, 200f)
         binding.tvBloomValue.setText(binding.sliderBloom.value.roundToInt().toString())
         binding.tvChromaValue.setText(binding.sliderChroma.value.roundToInt().toString())
         binding.tvGrainSizeValue.setText(String.format(Locale.US, "%.1fx", binding.sliderGrainSize.value / 100f))
@@ -1199,6 +1257,11 @@ class MainActivity : AppCompatActivity() {
         binding.tvColorGrainValue.setText(binding.sliderColorGrain.value.roundToInt().toString())
         binding.tvLightLeakValue.setText(binding.sliderLightLeak.value.roundToInt().toString())
         binding.tvBlackFloorValue.setText(binding.sliderBlackFloor.value.roundToInt().toString())
+        binding.tvGrainClumpValue.setText(binding.sliderGrainClump.value.roundToInt().toString())
+        binding.tvHalationContrastValue.setText(binding.sliderHalationContrast.value.roundToInt().toString())
+        binding.tvPaperDmaxValue.setText(binding.sliderPaperDmax.value.roundToInt().toString())
+        binding.tvCornerSoftnessValue.setText(binding.sliderCornerSoftness.value.roundToInt().toString())
+        binding.tvPushPullValue.setText(formatPushPull(binding.sliderPushPull.value))
         syncGradingUi(template)
         isUpdatingSlidersProgrammatically = false
 
