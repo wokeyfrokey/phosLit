@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Translucent circular < / > step button on the preview carousel edges. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <solid android:color="#7A1C1C1E" />
+    <stroke
+        android:width="1dp"
+        android:color="#1FFFFF" />
+</shape>

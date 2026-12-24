@@ -169,6 +169,33 @@ class OffscreenFilmBaker {
         }
     }
 
+    /**
+     * Preview-resolution bake: runs the SAME composite pipeline as a real export
+     * on a caller-supplied upright bitmap and returns the graded bitmap directly
+     * (no JPEG round-trip). Intended for the preset-editor carousel pages, called
+     * on the thread that owns this baker's EGL context, with a slider-change
+     * debounce in front of it. Never bypasses grading; timeSeed drives grain.
+     */
+    fun bakePreview(
+        source: Bitmap,
+        look: LookParams,
+        lut: CubeLut,
+        timeSeedSec: Float
+    ): Bitmap? {
+        lastError = null
+        return try {
+            if (!ensureCurrent()) {
+                if (lastError == null) lastError = "EGL pbuffer context init failed"
+                return null
+            }
+            renderComposite(source, look.clamped(), lut, 0, timeSeedSec)
+        } catch (e: Exception) {
+            lastError = "Preview bake exception: ${e.message}"
+            Log.e(TAG, "Preview scene bake failed", e)
+            null
+        }
+    }
+
     /** Deletes all GL objects and tears down the EGL context. Call on the same
      *  thread used for [bake] (ioExecutor) during app teardown. */
     @Synchronized
@@ -460,6 +487,29 @@ class OffscreenFilmBaker {
         rotationDegrees: Int,
         timeSeedSec: Float
     ): ByteArray? {
+        val output = renderComposite(source, look, lut, rotationDegrees, timeSeedSec)
+            ?: return null
+        try {
+            val out = ByteArrayOutputStream(output.width * output.height / 6)
+            val compressed = output.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+            if (!compressed) return fail("JPEG compression failed")
+            return out.toByteArray()
+        } finally {
+            output.recycle()
+        }
+    }
+
+    /**
+     * Full composite pipeline (glow chain, clarity field, curve ramp, uniforms,
+     * readback) returning the upright graded bitmap. Caller owns/recycles it.
+     */
+    private fun renderComposite(
+        source: Bitmap,
+        look: LookParams,
+        lut: CubeLut,
+        rotationDegrees: Int,
+        timeSeedSec: Float
+    ): Bitmap? {
         val srcW = source.width
         val srcH = source.height
         if (srcW > maxTextureSize || srcH > maxTextureSize) {
@@ -709,14 +759,7 @@ class OffscreenFilmBaker {
 
             val output = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
             output.copyPixelsFromBuffer(pixels)
-            try {
-                val out = ByteArrayOutputStream(outW * outH / 6)
-                val compressed = output.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
-                if (!compressed) return fail("JPEG compression failed")
-                return out.toByteArray()
-            } finally {
-                output.recycle()
-            }
+            return output
         } finally {
             // Release every per-bake GL object immediately: no 12MP buildup.
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -729,7 +772,7 @@ class OffscreenFilmBaker {
         }
     }
 
-    private fun fail(message: String): ByteArray? {
+    private fun fail(message: String): Nothing? {
         lastError = message
         Log.e(TAG, message)
         return null

@@ -1,7 +1,9 @@
 package com.phoslit.app
 
 import android.Manifest
+import android.content.res.ColorStateList
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -12,11 +14,14 @@ import android.view.inputmethod.InputMethodManager
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.Surface
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.graphics.Typeface
 import android.view.animation.DecelerateInterpolator
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -32,6 +37,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.slider.Slider
 import com.phoslit.app.camera.AndroidRawEncoder
 import com.phoslit.app.camera.CameraController
@@ -45,6 +52,7 @@ import com.phoslit.app.core.RawEncoder
 import com.phoslit.app.core.ViewfinderRenderer
 import com.phoslit.app.databinding.ActivityMainBinding
 import com.phoslit.app.gl.GlesViewfinder
+import com.phoslit.app.gl.PreviewSceneGrader
 import com.phoslit.app.lut.BuiltInFilmLuts
 import com.phoslit.app.lut.KotlinLutParser
 import com.phoslit.app.templates.FilmTemplate
@@ -89,7 +97,17 @@ class MainActivity : AppCompatActivity() {
     private var beforeAfterBypass = false
     private var bypassHoldX = 0f
     private var bypassHoldY = 0f
+    private var bypassHoldSlot: Int? = null // null = live page, 1..3 = scene page
     private val activateBypassRunnable = Runnable { enterBeforeAfter() }
+
+    // ---- Preview carousel: page 0 live viewfinder + pages 1..3 graded scenes ----
+    private var previewGrader: PreviewSceneGrader? = null
+    private val carouselPages = arrayOfNulls<View>(4)
+    private val sceneViews = arrayOfNulls<ImageView>(4)
+    private val sceneHints = arrayOfNulls<TextView>(4)
+    private val sceneSourceCache = arrayOfNulls<Bitmap>(4)
+    private val sceneGradedCache = arrayOfNulls<Bitmap>(4)
+    private val dotViews = mutableListOf<View>()
 
     private var rawLenses: List<RawLensInfo> = emptyList()
     private var zoomSteps: List<ZoomStep> = emptyList()
@@ -211,6 +229,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         statusHideJob?.cancel()
+        previewGrader?.shutdown()
+        previewGrader = null
         cameraController.release()
         viewfinder.release()
         super.onDestroy()
@@ -228,20 +248,208 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupViewfinder() {
-        binding.previewContainer.removeAllViews()
-        binding.previewContainer.addView(
-            viewfinder.view,
-            ViewGroup.LayoutParams(
+        // Page 0 of the preview carousel hosts the live GL viewfinder; pages
+        // 1..3 grade res/raw reference scenes through the export shader path.
+        val livePage = FrameLayout(this).apply {
+            layoutParams = RecyclerView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-        )
+            addView(
+                viewfinder.view,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+        carouselPages[0] = livePage
+        setupPreviewPager()
         viewfinder.setOnSurfaceReadyListener { surfaceConfigurer ->
             configurePreviewSurface = surfaceConfigurer
             if (hasCameraPermission()) {
                 openSelectedCameraIfReady()
             }
         }
+    }
+
+    private class PreviewPageHolder(view: View) : RecyclerView.ViewHolder(view)
+
+    private fun setupPreviewPager() {
+        previewGrader = PreviewSceneGrader(this)
+        binding.previewPager.apply {
+            // All four pages stay retained: the GL viewfinder must never be
+            // detached-recycled mid-session and scene bitmaps stay warm.
+            offscreenPageLimit = 3
+            setUserInputEnabled(false) // swiping is an editor-only affordance
+            adapter = object : RecyclerView.Adapter<PreviewPageHolder>() {
+                override fun getItemCount(): Int = 4
+                override fun getItemViewType(position: Int): Int = position
+                override fun onCreateViewHolder(
+                    parent: ViewGroup,
+                    viewType: Int
+                ): PreviewPageHolder = PreviewPageHolder(
+                    carouselPages[viewType] ?: buildScenePage(viewType)
+                        .also { carouselPages[viewType] = it }
+                )
+
+                override fun onBindViewHolder(holder: PreviewPageHolder, position: Int) {
+                    // Stable identity: one cached page view per position.
+                    ensureSceneGraded(position)
+                }
+            }
+            registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+                override fun onPageSelected(position: Int) {
+                    updateCarouselChrome(position)
+                    ensureSceneGraded(position)
+                }
+            })
+        }
+        buildPaginationDots()
+        binding.btnPagerPrev.setOnClickListener {
+            val current = binding.previewPager.currentItem
+            if (current > 0) binding.previewPager.setCurrentItem(current - 1, true)
+        }
+        binding.btnPagerNext.setOnClickListener {
+            val current = binding.previewPager.currentItem
+            if (current < carouselPages.size - 1) {
+                binding.previewPager.setCurrentItem(current + 1, true)
+            }
+        }
+        // Before/After press-hold lives on the live page now (the pager's
+        // RecyclerView consumes touches before previewContainer ever sees them).
+        attachBeforeAfterHold(carouselPages[0], null)
+    }
+
+    /** Static reference scene page: graded ImageView + graceful missing-file hint. */
+    private fun buildScenePage(scene: Int): View {
+        val page = FrameLayout(this).apply {
+            // ViewPager2 pages must fill the viewport; be explicit for the
+            // RecyclerView-generated layout params.
+            layoutParams = RecyclerView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        val image = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        val hint = TextView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+            gravity = Gravity.CENTER
+            letterSpacing = 0.1f
+            setLineSpacing(0f, 1.4f)
+            text = "SCENE $scene\nDrop preview_scene_$scene.jpg\ninto res/raw/"
+            setTextColor(ContextCompat.getColor(context, R.color.phos_text_muted))
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+        }
+        page.addView(image)
+        page.addView(hint)
+        sceneViews[scene] = image
+        sceneHints[scene] = hint
+        attachBeforeAfterHold(page, scene)
+        // Prime the ungraded original so the hold-compare never waits on disk.
+        previewGrader?.requestSource(scene) { source ->
+            sceneSourceCache[scene] = source
+        }
+        return page
+    }
+
+    /**
+     * Before/After press-and-hold, shared by every carousel page. `scene` null
+     * bypasses the live shader; otherwise the page swaps to its raw bitmap.
+     */
+    private fun attachBeforeAfterHold(target: View?, scene: Int?) {
+        target?.setOnTouchListener { _, event ->
+            if (!isEditorOpen) return@setOnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    bypassHoldX = event.x
+                    bypassHoldY = event.y
+                    bypassHoldSlot = scene
+                    binding.root.postDelayed(activateBypassRunnable, 260L)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (kotlin.math.abs(event.x - bypassHoldX) > 30f ||
+                        kotlin.math.abs(event.y - bypassHoldY) > 30f
+                    ) cancelBypassHold()
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    exitBeforeAfter()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    /** Debounced offscreen re-grade of whichever static page is on screen. */
+    private fun ensureSceneGraded(position: Int) {
+        if (position !in 1..PreviewSceneGrader.SCENE_COUNT) return
+        val grader = previewGrader ?: return
+        val lut = activeLutForBake ?: identityLut ?: return
+        grader.requestGrade(position, currentLookParams(), lut) { graded ->
+            if (graded == null) {
+                // Scene file missing/unreadable: keep the friendly hint card.
+                sceneHints[position]?.visibility = View.VISIBLE
+                return@requestGrade
+            }
+            val stale = sceneGradedCache[position]
+            sceneGradedCache[position] = graded
+            // Hold-compare shows the source; the graded frame applies on release.
+            if (!(beforeAfterBypass && bypassHoldSlot == position)) {
+                sceneViews[position]?.setImageBitmap(graded)
+                sceneHints[position]?.visibility = View.GONE
+            }
+            if (stale != null && stale !== graded && !stale.isRecycled) stale.recycle()
+        }
+    }
+
+    /** Every look/LUT mutation funnels through here while the editor is open. */
+    private fun refreshScenePreviews() {
+        if (!isEditorOpen) return
+        ensureSceneGraded(binding.previewPager.currentItem)
+    }
+
+    private fun buildPaginationDots() {
+        val density = resources.displayMetrics.density
+        val dotSize = (7f * density).toInt()
+        val gap = (4f * density).toInt()
+        for (i in carouselPages.indices) {
+            val dot = View(this).apply {
+                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_pager_dot)
+                layoutParams = LinearLayout.LayoutParams(dotSize, dotSize).apply {
+                    if (i > 0) marginStart = gap
+                }
+            }
+            binding.pagerDotsPill.addView(dot)
+            dotViews.add(dot)
+        }
+        updateCarouselChrome(0)
+    }
+
+    private fun updateCarouselChrome(position: Int) {
+        binding.tvSceneBadge.text = if (position == 0) "LIVE" else "SCENE $position"
+        val amber = ContextCompat.getColor(this, R.color.phos_accent_amber)
+        val mutedWhite = ColorStateList.valueOf(0x66FFFFFF.toInt())
+        dotViews.forEachIndexed { index, dot ->
+            dot.backgroundTintList =
+                if (index == position) ColorStateList.valueOf(amber) else mutedWhite
+        }
+        binding.btnPagerPrev.alpha = if (position == 0) 0.3f else 0.85f
+        binding.btnPagerNext.alpha =
+            if (position == carouselPages.size - 1) 0.3f else 0.85f
     }
 
     private fun setupTelemetryBar() {
@@ -873,29 +1081,7 @@ class MainActivity : AppCompatActivity() {
         binding.sliderHslLum.addOnChangeListener { _, value, _ -> writeHslBand(2, value / 100f) }
         binding.btnResetHsl.setOnClickListener { resetHsl() }
 
-        // ---- Before/After press-hold on the viewfinder (only while the editor is open) ----
-        binding.previewContainer.setOnTouchListener { _, event ->
-            if (!isEditorOpen) return@setOnTouchListener false
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    bypassHoldX = event.x
-                    bypassHoldY = event.y
-                    binding.root.postDelayed(activateBypassRunnable, 260L)
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (kotlin.math.abs(event.x - bypassHoldX) > 30f ||
-                        kotlin.math.abs(event.y - bypassHoldY) > 30f
-                    ) cancelBypassHold()
-                    true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    exitBeforeAfter()
-                    true
-                }
-                else -> false
-            }
-        }
+        // Before/After press-hold is attached per carousel page in setupPreviewPager().
     }
 
     private fun cancelBypassHold() {
@@ -905,7 +1091,12 @@ class MainActivity : AppCompatActivity() {
     private fun enterBeforeAfter() {
         if (!isEditorOpen) return
         beforeAfterBypass = true
-        viewfinder.setBypassGrading(true)
+        val scene = bypassHoldSlot
+        if (scene == null) {
+            viewfinder.setBypassGrading(true)
+        } else {
+            sceneSourceCache[scene]?.let { sceneViews[scene]?.setImageBitmap(it) }
+        }
         binding.root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         showStatusPill("BEFORE · original", persistent = true)
     }
@@ -914,7 +1105,13 @@ class MainActivity : AppCompatActivity() {
         cancelBypassHold()
         if (!beforeAfterBypass) return
         beforeAfterBypass = false
-        viewfinder.setBypassGrading(false)
+        val scene = bypassHoldSlot
+        bypassHoldSlot = null
+        if (scene == null) {
+            viewfinder.setBypassGrading(false)
+        } else {
+            sceneGradedCache[scene]?.let { sceneViews[scene]?.setImageBitmap(it) }
+        }
         showStatusPill("AFTER · graded")
     }
 
@@ -1154,6 +1351,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyTemplateToViewfinder(template: FilmTemplate) {
         viewfinder.setLook(template.toLookParams())
+        refreshScenePreviews()
         val lutName = template.lutFileName
         binding.tvActiveLutBadge.text = BuiltInFilmLuts.displayLabel(lutName) ?: "Identity"
 
@@ -1335,6 +1533,21 @@ class MainActivity : AppCompatActivity() {
                 .setInterpolator(DecelerateInterpolator(1.6f))
                 .setDuration(240L)
                 .start()
+            // Editor mode: unlock carousel swiping, float the chevrons/dots/badge
+            // over the preview, and slide the lens pills away (dots own that spot).
+            binding.previewPager.setUserInputEnabled(true)
+            binding.btnPagerPrev.visibility = View.VISIBLE
+            binding.btnPagerNext.visibility = View.VISIBLE
+            binding.tvSceneBadge.visibility = View.VISIBLE
+            binding.pagerDotsPill.visibility = View.VISIBLE
+            binding.lensSwitcherContainer.animate().cancel()
+            binding.lensSwitcherContainer.animate()
+                .alpha(0f)
+                .setDuration(140L)
+                .withEndAction { binding.lensSwitcherContainer.visibility = View.GONE }
+                .start()
+            updateCarouselChrome(binding.previewPager.currentItem)
+            refreshScenePreviews()
         } else {
             if (binding.editorSheet.visibility == View.GONE &&
                 binding.cameraControlsGroup.visibility == View.VISIBLE
@@ -1360,6 +1573,19 @@ class MainActivity : AppCompatActivity() {
                 .setInterpolator(DecelerateInterpolator(1.6f))
                 .setDuration(240L)
                 .start()
+            // Camera mode: lock the carousel back on LIVE and clear all chrome so
+            // shooting stays completely uncluttered.
+            binding.previewPager.setUserInputEnabled(false)
+            if (binding.previewPager.currentItem != 0) {
+                binding.previewPager.setCurrentItem(0, false)
+            }
+            binding.btnPagerPrev.visibility = View.GONE
+            binding.btnPagerNext.visibility = View.GONE
+            binding.tvSceneBadge.visibility = View.GONE
+            binding.pagerDotsPill.visibility = View.GONE
+            binding.lensSwitcherContainer.animate().cancel()
+            binding.lensSwitcherContainer.visibility = View.VISIBLE
+            binding.lensSwitcherContainer.alpha = 1f
         }
     }
 
@@ -1418,6 +1644,7 @@ class MainActivity : AppCompatActivity() {
         val updated = current.transform()
         draftTemplate = updated
         viewfinder.setLook(updated.toLookParams())
+        refreshScenePreviews()
     }
 
     private fun commitEditorDraft() {
@@ -1441,6 +1668,7 @@ class MainActivity : AppCompatActivity() {
         draftTemplate = null
         cancelBypassHold()
         exitBeforeAfter()
+        bypassHoldSlot = null
         histogramOn = false
         applyHistogramEnabled()
         showDock(editor = false)
@@ -1518,6 +1746,7 @@ class MainActivity : AppCompatActivity() {
     private fun pushLutToViewfinder(lut: CubeLut) {
         activeLutForBake = lut
         viewfinder.setLut(lut)
+        refreshScenePreviews()
     }
 
     private fun setupCaptureModeBadge() {

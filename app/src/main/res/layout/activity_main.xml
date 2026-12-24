@@ -87,7 +87,10 @@
 
     </LinearLayout>
 
-    <!-- Centered 3:4 Portrait Viewfinder (Matches 4:3 RAW Sensor Crop Undistorted) -->
+    <!-- Centered 3:4 Portrait Preview Carousel: page 0 = live viewfinder,
+         pages 1-3 = static reference scenes graded through the identical
+         composite shader path. Height stays screen-anchored so the editor
+         deck below can never push it off-screen. -->
     <FrameLayout
         android:id="@+id/previewContainer"
         android:layout_width="0dp"
@@ -97,7 +100,93 @@
         app:layout_constraintDimensionRatio="3:4"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/topTelemetryBar" />
+        app:layout_constraintTop_toBottomOf="@id/topTelemetryBar">
+
+        <androidx.viewpager2.widget.ViewPager2
+            android:id="@+id/previewPager"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+    </FrameLayout>
+
+    <!-- ===== Preview carousel chrome (editor mode only) ===== -->
+    <TextView
+        android:id="@+id/btnPagerPrev"
+        android:layout_width="34dp"
+        android:layout_height="34dp"
+        android:layout_marginStart="10dp"
+        android:alpha="0.85"
+        android:background="@drawable/bg_pager_chevron"
+        android:clickable="true"
+        android:contentDescription="Previous preview page"
+        android:focusable="true"
+        android:gravity="center"
+        android:paddingBottom="2dp"
+        android:text="‹"
+        android:textColor="@color/phos_text_primary"
+        android:textSize="20sp"
+        android:textStyle="bold"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="@id/previewContainer"
+        app:layout_constraintStart_toStartOf="@id/previewContainer"
+        app:layout_constraintTop_toTopOf="@id/previewContainer" />
+
+    <TextView
+        android:id="@+id/btnPagerNext"
+        android:layout_width="34dp"
+        android:layout_height="34dp"
+        android:layout_marginEnd="10dp"
+        android:alpha="0.85"
+        android:background="@drawable/bg_pager_chevron"
+        android:clickable="true"
+        android:contentDescription="Next preview page"
+        android:focusable="true"
+        android:gravity="center"
+        android:paddingBottom="2dp"
+        android:text="›"
+        android:textColor="@color/phos_text_primary"
+        android:textSize="20sp"
+        android:textStyle="bold"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="@id/previewContainer"
+        app:layout_constraintEnd_toEndOf="@id/previewContainer"
+        app:layout_constraintTop_toTopOf="@id/previewContainer" />
+
+    <!-- Scene badge: LIVE / SCENE 1..3 so shooting mode never confuses sources. -->
+    <TextView
+        android:id="@+id/tvSceneBadge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="10dp"
+        android:layout_marginTop="10dp"
+        android:background="@drawable/bg_pager_dots_pill"
+        android:fontFamily="monospace"
+        android:letterSpacing="0.12"
+        android:paddingHorizontal="9dp"
+        android:paddingVertical="4dp"
+        android:text="LIVE"
+        android:textColor="@color/phos_text_secondary"
+        android:textSize="9sp"
+        android:textStyle="bold"
+        android:visibility="gone"
+        app:layout_constraintStart_toStartOf="@id/previewContainer"
+        app:layout_constraintTop_toTopOf="@id/previewContainer" />
+
+    <!-- 4-dot pagination pill (dots are added in code). -->
+    <LinearLayout
+        android:id="@+id/pagerDotsPill"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="10dp"
+        android:background="@drawable/bg_pager_dots_pill"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="7dp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="@id/previewContainer"
+        app:layout_constraintEnd_toEndOf="@id/previewContainer"
+        app:layout_constraintStart_toStartOf="@id/previewContainer" />
 
     <!-- Subtle Shutter Flash Overlay -->
     <View
@@ -146,7 +235,8 @@
         app:layout_constraintEnd_toEndOf="@id/previewContainer"
         app:layout_constraintStart_toStartOf="@id/previewContainer" />
 
-    <!-- Lower-35% One-Handed Thumb Deck -->
+    <!-- Lower-35% One-Handed Thumb Deck (hard-capped so PRESET_EDITOR sliders can
+         never expand over the preview carousel, even on very tall screens). -->
     <FrameLayout
         android:id="@+id/thumbDeckContainer"
         android:layout_width="0dp"
@@ -154,8 +244,10 @@
         android:background="@color/phos_black"
         android:paddingTop="8dp"
         android:paddingBottom="14dp"
+        app:layout_constrainedHeight="true"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintHeight_max="420dp"
         app:layout_constraintStart_toStartOf="parent">
 
         <!-- Default Camera Controls Group -->
@@ -485,7 +577,7 @@
             </LinearLayout>
 
             <!-- ============ TONE TAB: non-destructive RAW look controls (shader, pre-LUT) ============ -->
-            <ScrollView
+            <androidx.core.widget.NestedScrollView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:fillViewport="true"
@@ -663,11 +755,11 @@
                 </LinearLayout>
 
             </LinearLayout>
-            </ScrollView>
+            </androidx.core.widget.NestedScrollView>
 
 
             <!-- ============ FILM / LUT TAB ============ -->
-            <ScrollView
+            <androidx.core.widget.NestedScrollView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:fillViewport="true"
@@ -1536,11 +1628,11 @@
                 <!-- ======== /HSL sub-tab ======== -->
 
             </LinearLayout>
-            </ScrollView>
+            </androidx.core.widget.NestedScrollView>
 
 
             <!-- ============ OPTICS TAB: optional film-emulation layer (neutral = untouched LUT path) ============ -->
-            <ScrollView
+            <androidx.core.widget.NestedScrollView
                 android:id="@+id/opticsTabGroup"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1948,7 +2040,7 @@
                 </LinearLayout>
 
                 </LinearLayout>
-            </ScrollView>
+            </androidx.core.widget.NestedScrollView>
 
         </LinearLayout>
 

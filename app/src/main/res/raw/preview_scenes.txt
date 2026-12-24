@@ -1,0 +1,15 @@
+PREVIEW CAROUSEL REFERENCE SCENES
+=================================
+Drop three test images next to this file with these exact lowercase names:
+
+    preview_scene_1.jpg   (or .png)
+    preview_scene_2.jpg
+    preview_scene_3.jpg
+
+They power carousel pages 1-3 (SCENE 1..3) of the preset editor, graded live
+through the identical composite shader + .cube LUT path used for baking.
+Recommended: one bright daylight, one mixed indoor, one low-light scene so
+halation / grain / Dmax behaviour is comparable across lighting conditions.
+
+Missing files degrade gracefully: the carousel keeps the page and shows a
+"drop preview_scene_N" placeholder instead of crashing.
