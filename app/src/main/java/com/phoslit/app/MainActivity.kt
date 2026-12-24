@@ -1,6 +1,7 @@
 package com.phoslit.app
 
 import android.Manifest
+import android.app.Dialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.pm.PackageManager
@@ -10,6 +11,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Size
+import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -136,6 +138,34 @@ class MainActivity : AppCompatActivity() {
     private var captureMode = CaptureMode.RAW_PLUS_FILM
     private var aspectRatio = AspectRatio.RATIO_4_3
 
+    /** Tap-to-focus reticle overlay on the live page (viewfinder-only chrome). */
+    private var focusReticle: com.phoslit.app.ui.views.FocusReticleView? = null
+
+    /** Open mini-gallery dialog, tracked so a completed delete can close it. */
+    private var galleryDialog: Dialog? = null
+
+    /** uptimeMillis of the last ORIGINAL bypass release (focus-tap suppression). */
+    private var lastBypassExitMs = 0L
+
+    /**
+     * Single-tap detector for Camera2 tap-to-focus on the live viewfinder page.
+     * onSingleTapConfirmed (not onSingleTapUp) deliberately waits out the
+     * long-press timeout so a before/after hold never also burns a focus tap.
+     */
+    private val focusGestureDetector by lazy {
+        GestureDetector(
+            this,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDown(e: MotionEvent): Boolean = true
+
+                override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                    requestViewfinderFocus(e)
+                    return true
+                }
+            }
+        )
+    }
+
     /** Scoped-storage delete confirmation from the mini gallery (API 30+ flow). */
     private val galleryDeleteLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
@@ -143,7 +173,9 @@ class MainActivity : AppCompatActivity() {
         when (result.resultCode) {
             android.app.Activity.RESULT_OK -> {
                 showStatusPill("Photo deleted")
-                refreshGalleryThumb()
+                // The gallery list would be stale after a removal: close it so
+                // the next open requeries (dismiss also refreshes the thumb).
+                galleryDialog?.dismiss() ?: refreshGalleryThumb()
             }
             else -> showStatusPill("Delete cancelled")
         }
@@ -318,6 +350,17 @@ class MainActivity : AppCompatActivity() {
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
             )
+            // Focus reticle sits above the GL surface: pure overlay chrome,
+            // never clickable, never part of any baked output.
+            focusReticle = com.phoslit.app.ui.views.FocusReticleView(context).also {
+                addView(
+                    it,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+            }
         }
         carouselPages[0] = livePage
         setupPreviewPager()
@@ -444,7 +487,15 @@ class MainActivity : AppCompatActivity() {
      */
     private fun attachBeforeAfterHold(target: View?, scene: Int?) {
         target?.setOnTouchListener { _, event ->
-            if (!isEditorOpen) return@setOnTouchListener false
+            // The live page doubles as the tap-to-focus surface: feed the tap
+            // detector first, then run the editor bypass-hold logic unchanged.
+            if (scene == null) focusGestureDetector.onTouchEvent(event)
+            if (!isEditorOpen) {
+                // Camera mode: consume the live page's stream so the detector
+                // sees a complete gesture (the pager still intercepts swipes via
+                // onInterceptTouchEvent, delivering ACTION_CANCEL to us).
+                return@setOnTouchListener scene == null
+            }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     bypassHoldX = event.x
@@ -1307,6 +1358,9 @@ class MainActivity : AppCompatActivity() {
         cancelBypassHold()
         if (!beforeAfterBypass) return
         beforeAfterBypass = false
+        // A released ORIGINAL hold must not also register as a focus tap once
+        // the gesture detector's confirmed-tap callback lands (~300ms later).
+        lastBypassExitMs = android.os.SystemClock.uptimeMillis()
         val scene = bypassHoldSlot
         bypassHoldSlot = null
         if (scene == null) {
@@ -2092,9 +2146,30 @@ class MainActivity : AppCompatActivity() {
     private fun setupGalleryButton() {
         binding.btnGallery.setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            PhosLitGallery.show(this, galleryDeleteLauncher) { refreshGalleryThumb() }
+            galleryDialog = PhosLitGallery.show(this, galleryDeleteLauncher) {
+                galleryDialog = null
+                refreshGalleryThumb()
+            }
         }
         refreshGalleryThumb()
+    }
+
+    /**
+     * Clean single tap on the live viewfinder: pop the amber reticle and ask
+     * Camera2 for one-shot AF/AE metering at that point. Suppressed while the
+     * ORIGINAL bypass is held, mid divider-scrub, or off page 0 in the editor.
+     */
+    private fun requestViewfinderFocus(event: MotionEvent) {
+        if (isEditorOpen && binding.previewPager.currentItem != 0) return
+        if (beforeAfterBypass || splitDragging) return
+        if (android.os.SystemClock.uptimeMillis() - lastBypassExitMs < 400L) return
+        val page = carouselPages[0] ?: return
+        val w = page.width
+        val h = page.height
+        if (w <= 0 || h <= 0) return
+        cameraController.focusAt(event.x / w, event.y / h)
+        focusReticle?.showAt(event.x, event.y)
+        page.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
 
     /** Newest phosLit capture as the shutter-row thumbnail; IO-thread loaded. */

@@ -3,7 +3,9 @@ package com.phoslit.app.camera
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.ImageFormat
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
+import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
@@ -183,6 +185,12 @@ class CameraController(
 
     @Volatile
     private var lastAutoShutterNs: Long? = null
+
+    // ---- Tap-to-focus state (viewfinder-only; stills never inherit the region) ----
+    private var focusAfRegion: MeteringRectangle? = null
+    private var focusAeRegion: MeteringRectangle? = null
+    private var focusIdleRunnable: Runnable? = null
+    private var focusResumeRunnable: Runnable? = null
 
     fun discoverRawLenses(): List<RawLensInfo> {
         val rawCandidates = mutableListOf<Pair<RawLensInfo, Long>>()
@@ -634,7 +642,8 @@ class CameraController(
         camera: CameraDevice,
         session: CameraCaptureSession,
         surface: Surface,
-        chars: CameraCharacteristics
+        chars: CameraCharacteristics,
+        focusTriggerNow: Boolean = false
     ) {
         try {
             val requestBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
@@ -648,6 +657,7 @@ class CameraController(
                 set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_OFF)
                 applyZoomControl(this, chars)
                 applyExposureControls(this, chars)
+                applyFocusControls(this, focusTriggerNow)
             }
 
             session.setRepeatingRequest(
@@ -678,6 +688,130 @@ class CameraController(
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start repeating preview request", e)
         }
+    }
+
+    // ================= Tap-to-focus (AF/AE) =================
+
+    /**
+     * One-shot tap-to-focus + tap-to-expose at a point inside the live viewfinder
+     * rect (0f..1f, x left-to-right, y top-to-bottom, portrait preview space).
+     *
+     * Triggers AF/AE on the tapped subject by re-issuing the repeating preview
+     * request with a CONTROL_AF_MODE_AUTO region + trigger, holds the lock at
+     * IDLE once the hardware consumes the trigger, then restores continuous
+     * autofocus after [FOCUS_RESUME_CONTINUOUS_MS]. Entirely viewfinder state:
+     * still captures build their own request, so no region is ever burned into
+     * baked .jpg or .dng output. Safe no-ops on fixed-focus lenses, region-
+     * incapable HALs, or before the camera is open. Must run on the bg handler.
+     */
+    fun focusAt(normalizedX: Float, normalizedY: Float) {
+        bgHandler.post {
+            val camera = cameraDevice ?: return@post
+            val session = captureSession ?: return@post
+            val surface = previewSurface ?: return@post
+            val chars = activeCharacteristics ?: return@post
+            val array = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+                ?: return@post
+            val maxAf = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
+            val maxAe = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
+            // 0 diopters minimum = fixed-focus lens: AF regions are pointless.
+            val fixedFocus =
+                (chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f) == 0f
+            if ((maxAf <= 0 || fixedFocus) && maxAe <= 0) return@post
+
+            // Undo the CONTROL_ZOOM_RATIO crop so taps hit what is on screen.
+            val zoom = currentZoomRatio.coerceAtLeast(1f)
+            val du = 0.5f + (normalizedX.coerceIn(0f, 1f) - 0.5f) / zoom
+            val dv = 0.5f + (normalizedY.coerceIn(0f, 1f) - 0.5f) / zoom
+            // Map portrait-viewfinder uv into the sensor's native landscape array,
+            // rotating by SENSOR_ORIENTATION (90 = viewfinder-right is sensor-down).
+            val w = array.width()
+            val h = array.height()
+            val (sx, sy) = when (chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0) {
+                90 -> (w * dv).toInt() to (h * (1f - du)).toInt()
+                180 -> (w * (1f - du)).toInt() to (h * (1f - dv)).toInt()
+                270 -> (w * (1f - dv)).toInt() to (h * du).toInt()
+                else -> (w * du).toInt() to (h * dv).toInt()
+            }
+            val halfW = (w / 14).coerceIn(FOCUS_REGION_MIN_HALF_PX, FOCUS_REGION_MAX_HALF_PX)
+            val halfH = (h / 14).coerceIn(FOCUS_REGION_MIN_HALF_PX, FOCUS_REGION_MAX_HALF_PX)
+            val rect = Rect(
+                (sx - halfW).coerceAtLeast(0),
+                (sy - halfH).coerceAtLeast(0),
+                (sx + halfW).coerceAtLeast(0),
+                (sy + halfH).coerceAtLeast(0)
+            )
+            if (rect.width() <= 0 || rect.height() <= 0) return@post
+
+            focusAfRegion = if (maxAf > 0 && !fixedFocus) MeteringRectangle(rect, 1000) else null
+            // Manual exposure locks AE OFF; metering regions must not clobber that.
+            val manualExposure = manualIso != null && manualShutterNs != null
+            focusAeRegion = if (maxAe > 0 && !manualExposure) MeteringRectangle(rect, 1000) else null
+            if (focusAfRegion == null && focusAeRegion == null) return@post
+
+            startPreview(camera, session, surface, chars, focusTriggerNow = true)
+            clearFocusTimers()
+            // Hold the START trigger briefly so HALs that snapshot per repeating
+            // request actually consume it, then re-issue with both triggers IDLE:
+            // focus/exposure stay locked on the subject until the resume timer.
+            focusIdleRunnable = Runnable {
+                focusIdleRunnable = null
+                if (focusAfRegion == null && focusAeRegion == null) return@Runnable
+                restartPreviewWithoutTrigger()
+            }?.also { bgHandler.postDelayed(it, FOCUS_TRIGGER_HOLD_MS) }
+            focusResumeRunnable = Runnable {
+                focusResumeRunnable = null
+                clearFocusRegion()
+                restartPreviewWithoutTrigger()
+            }.also { bgHandler.postDelayed(it, FOCUS_RESUME_CONTINUOUS_MS) }
+        }
+    }
+
+    private fun restartPreviewWithoutTrigger() {
+        val camera = cameraDevice ?: return
+        val session = captureSession ?: return
+        val surface = previewSurface ?: return
+        val chars = activeCharacteristics ?: return
+        runCatching { startPreview(camera, session, surface, chars) }
+            .onFailure { Log.w(TAG, "Focus-state preview refresh failed", it) }
+    }
+
+    /** Folds the active tap focus/measure regions into a preview request. */
+    private fun applyFocusControls(builder: CaptureRequest.Builder, triggerNow: Boolean) {
+        val af = focusAfRegion
+        val ae = focusAeRegion
+        if (af == null && ae == null) return
+        if (af != null) {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO)
+            builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(af))
+            builder.set(
+                CaptureRequest.CONTROL_AF_TRIGGER,
+                if (triggerNow) CameraMetadata.CONTROL_AF_TRIGGER_START
+                else CameraMetadata.CONTROL_AF_TRIGGER_IDLE
+            )
+        }
+        if (ae != null) {
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+            builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(ae))
+            builder.set(
+                CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,
+                if (triggerNow) CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_START
+                else CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_IDLE
+            )
+        }
+    }
+
+    private fun clearFocusRegion() {
+        focusAfRegion = null
+        focusAeRegion = null
+        clearFocusTimers()
+    }
+
+    private fun clearFocusTimers() {
+        focusIdleRunnable?.let { bgHandler.removeCallbacks(it) }
+        focusResumeRunnable?.let { bgHandler.removeCallbacks(it) }
+        focusIdleRunnable = null
+        focusResumeRunnable = null
     }
 
     // ================= Hardware exposure API =================
@@ -1145,6 +1279,7 @@ class CameraController(
     }
 
     private fun closeInternal() {
+        clearFocusRegion()
         runCatching { captureSession?.close() }
         captureSession = null
 
@@ -1222,5 +1357,15 @@ class CameraController(
         private const val MAX_PREVIEW_WIDTH = 1920
         private const val MAX_PREVIEW_HEIGHT = 1440
         private const val TELEMETRY_INTERVAL_MS = 200L
+
+        /** ms the AF/AE START trigger stays on the repeating request before IDLE. */
+        private const val FOCUS_TRIGGER_HOLD_MS = 450L
+
+        /** ms of inactivity after a tap before continuous AF/AE resumes. */
+        private const val FOCUS_RESUME_CONTINUOUS_MS = 3500L
+
+        /** Tapped metering window half-extent bounds, in sensor-array pixels. */
+        private const val FOCUS_REGION_MIN_HALF_PX = 150
+        private const val FOCUS_REGION_MAX_HALF_PX = 200
     }
 }

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.graphics.Rect
 import android.media.ExifInterface
 import android.net.Uri
@@ -40,7 +41,8 @@ import kotlinx.coroutines.withContext
  * DCIM/phosLit (never Camera, Screenshots, Downloads...).
  *
  * Zero third-party dependencies: MediaStore query + ContentResolver.loadThumbnail
- * + LruCache for the grid, in-sampleSize decoding for the full-screen viewer.
+ * + LruCache for the grid; BitmapFactory -> ImageDecoder -> loadThumbnail fallback
+ * chain for the full-screen viewer so RAW-only .dng shots still display.
  * Two stacked views inside one dark Dialog: 3-column grid -> swipeable viewer
  * with Share and scoped-storage Delete (MediaStore.createDeleteRequest).
  */
@@ -275,33 +277,51 @@ object PhosLitGallery {
         )
 
         pager.adapter = object : RecyclerView.Adapter<PageHolder>() {
-            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
-                PageHolder(ImageView(parent.context).apply {
-                    adjustViewBounds = true
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    layoutParams = ViewGroup.LayoutParams(
+            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageHolder {
+                // Explicit RecyclerView page root: ViewPager2 measures pages to the
+                // full viewport, so the page container AND the image both need
+                // MATCH_PARENT (adjustViewBounds stays off: it fights fixed bounds).
+                val frame = FrameLayout(parent.context).apply {
+                    layoutParams = RecyclerView.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
-                })
+                    setBackgroundColor(Color.BLACK)
+                }
+                val image = ImageView(parent.context).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    adjustViewBounds = false
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                }
+                frame.addView(image)
+                return PageHolder(frame, image)
+            }
 
             override fun getItemCount() = shots.size
 
             override fun onBindViewHolder(holder: PageHolder, position: Int) {
                 val shot = shots[position]
+                holder.boundId = shot.id
                 val cached = viewerBitmaps[position]
                 if (cached != null && !cached.isRecycled) {
                     holder.image.setImageBitmap(cached)
                     return
                 }
-                holder.image.setImageDrawable(null)
-                holder.boundId = shot.id
+                // Immediate feedback: paint the cached grid thumbnail while the
+                // full-size decode runs, then swap seamlessly on the main thread.
+                holder.image.setImageBitmap(thumbCache.get(shot.id)?.takeIf { !it.isRecycled })
                 scope.launch {
                     val bitmap = withContext(Dispatchers.IO) {
-                        decodeForDisplay(activity, shot, 1080)
+                        decodeForDisplay(activity, shot, 1440)
                     }
                     withContext(Dispatchers.Main) {
-                        if (holder.boundId == shot.id && dialog.isShowing) {
+                        // Deliberately no dialog.isShowing gate: the first bind can
+                        // race ahead of show() after setCurrentItem; only a recycled
+                        // holder (id mismatch) may drop the decoded bitmap.
+                        if (holder.boundId == shot.id && bitmap != null) {
                             viewerBitmaps[position] = bitmap
                             holder.image.setImageBitmap(bitmap)
                         } else {
@@ -340,6 +360,12 @@ object PhosLitGallery {
             onClosed()
         }
         dialog.setOnShowListener {
+            // Re-assert full-screen AFTER show(): some dialog themes resize the
+            // window at first attach, which would letterbox the viewer page.
+            dialog.window?.setLayout(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT
+            )
             applyViewerChrome(shots.first())
         }
         dialog.show()
@@ -348,7 +374,8 @@ object PhosLitGallery {
 
     // ---------------- helpers ----------------
 
-    private class PageHolder(val image: ImageView) : RecyclerView.ViewHolder(image) {
+    private class PageHolder(val root: FrameLayout, val image: ImageView) :
+        RecyclerView.ViewHolder(root) {
         var boundId: Long = -1L
     }
 
@@ -496,13 +523,42 @@ object PhosLitGallery {
         var boundId: Long = -1L
     }
 
-    /** In-subsampled decode (never a full 12MP bitmap on the heap), EXIF-upright. */
+    /**
+     * Decode for display at (<=) [targetLongEdge], EXIF-upright, with a full
+     * fallback chain so EVERY media type in DCIM/phosLit renders:
+     * 1. BitmapFactory with power-of-two inSampleSize (never a full 12MP heap hit).
+     * 2. ImageDecoder (HEIF / JPEG_R / anything the platform decoder knows).
+     * 3. MediaStore renderThumbnail via loadThumbnail — the only path that can
+     *    display RAW Bayer .dng files (the encoder embeds a full-size JPEG preview
+     *    that the media provider serves back).
+     */
     private fun decodeForDisplay(
         activity: ComponentActivity,
         shot: Shot,
         targetLongEdge: Int
     ): Bitmap? {
+        decodeViaBitmapFactory(activity, shot, targetLongEdge)?.let { return it }
+        runCatching {
+            val source = ImageDecoder.createSource(activity.contentResolver, shot.uri)
+            ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                decoder.setTargetSize(targetLongEdge, targetLongEdge)
+                decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE)
+            }
+        }.getOrNull()?.let { return it }
         return runCatching {
+            activity.contentResolver.loadThumbnail(shot.uri, Size(targetLongEdge, targetLongEdge), null)
+        }.getOrNull()
+    }
+
+    private fun decodeViaBitmapFactory(
+        activity: ComponentActivity,
+        shot: Shot,
+        targetLongEdge: Int
+    ): Bitmap? {
+        return runCatching {
+            // Bounds pass on its own stream: decodeStream consumes the InputStream,
+            // so the pixel pass below MUST re-open a fresh one (a reused stream
+            // here silently decodes nothing and returns null).
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             activity.contentResolver.openInputStream(shot.uri)?.use {
                 BitmapFactory.decodeStream(it, null, bounds)
@@ -515,10 +571,16 @@ object PhosLitGallery {
             val bitmap = activity.contentResolver.openInputStream(shot.uri)?.use {
                 BitmapFactory.decodeStream(it, null, opts)
             } ?: return@runCatching null
-            val orientation = activity.contentResolver.openFileDescriptor(shot.uri, "r")?.use { fd ->
-                ExifInterface(fd.fileDescriptor)
-                    .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-            } ?: ExifInterface.ORIENTATION_NORMAL
+            // EXIF failures (e.g. odd DNG containers) must not lose a good decode.
+            val orientation = runCatching {
+                activity.contentResolver.openFileDescriptor(shot.uri, "r")?.use { fd ->
+                    ExifInterface(fd.fileDescriptor)
+                        .getAttributeInt(
+                            ExifInterface.TAG_ORIENTATION,
+                            ExifInterface.ORIENTATION_NORMAL
+                        )
+                } ?: ExifInterface.ORIENTATION_NORMAL
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
             val rotation = when (orientation) {
                 ExifInterface.ORIENTATION_ROTATE_90 -> 90
                 ExifInterface.ORIENTATION_ROTATE_180 -> 180
@@ -533,8 +595,4 @@ object PhosLitGallery {
             }
         }.getOrNull()
     }
-
-    /** Reusable in-subsampled decode path above; grid rounding is intentionally
-     *  skipped (centerCrop + 2dp gutters already read as a dark tile grid, and
-     *  per-bind rounded copies would allocate in the scroll hot path). */
 }
