@@ -38,6 +38,27 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/tvAspectBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:minHeight="44dp"
+            android:background="@drawable/bg_pill_translucent"
+            android:clickable="true"
+            android:focusable="true"
+            android:fontFamily="monospace"
+            android:fontFeatureSettings="tnum"
+            android:gravity="center"
+            android:letterSpacing="0.06"
+            android:minWidth="44dp"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="5dp"
+            android:text="4:3"
+            android:textColor="@color/phos_accent_amber"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <TextView
             android:id="@+id/tvTelemetryInfo"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
@@ -453,10 +474,25 @@
                 android:layout_marginTop="10dp"
                 android:paddingHorizontal="24dp">
 
+                <ImageView
+                    android:id="@+id/btnGallery"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="@drawable/bg_gallery_thumb"
+                    android:clickable="true"
+                    android:contentDescription="Open phosLit gallery"
+                    android:focusable="true"
+                    android:padding="1dp"
+                    android:scaleType="centerCrop"
+                    app:layout_constraintBottom_toBottomOf="parent"
+                    app:layout_constraintStart_toStartOf="parent"
+                    app:layout_constraintTop_toTopOf="parent" />
+
                 <TextView
                     android:id="@+id/btnQuickEdit"
                     android:layout_width="56dp"
                     android:layout_height="56dp"
+                    android:layout_marginStart="10dp"
                     android:background="@drawable/bg_preset_card"
                     android:clickable="true"
                     android:contentDescription="Edit active preset"
@@ -466,7 +502,7 @@
                     android:textColor="@color/phos_text_primary"
                     android:textSize="22sp"
                     app:layout_constraintBottom_toBottomOf="parent"
-                    app:layout_constraintStart_toStartOf="parent"
+                    app:layout_constraintStart_toEndOf="@id/btnGallery"
                     app:layout_constraintTop_toTopOf="parent" />
 
                 <View

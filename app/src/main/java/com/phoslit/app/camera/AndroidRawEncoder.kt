@@ -10,6 +10,7 @@ import android.media.ExifInterface
 import android.media.Image
 import android.os.Environment
 import android.provider.MediaStore
+import com.phoslit.app.core.AspectRatio
 import com.phoslit.app.core.LookParams
 import com.phoslit.app.core.RawEncoder
 import org.json.JSONArray
@@ -27,14 +28,15 @@ class AndroidRawEncoder(
         characteristics: CameraCharacteristics,
         result: TotalCaptureResult,
         cameraId: String,
-        look: LookParams?
+        look: LookParams?,
+        aspectRatio: AspectRatio
     ) {
         // The DNG is the precious artifact: if only the metadata sidecar fails,
         // log it but let the RAW save still report success (the negative is
         // already published to DCIM; failing the whole call would lie about it).
         writeDngAtomic(baseName, image, characteristics, result)
         try {
-            writeSidecarAtomic(baseName, image, result, cameraId, look)
+            writeSidecarAtomic(baseName, image, result, cameraId, look, aspectRatio)
         } catch (e: Exception) {
             android.util.Log.e("AndroidRawEncoder", "Sidecar write failed for $baseName", e)
         }
@@ -121,7 +123,8 @@ class AndroidRawEncoder(
         image: Image,
         result: TotalCaptureResult,
         cameraId: String,
-        look: LookParams?
+        look: LookParams?,
+        aspectRatio: AspectRatio
     ) {
         val resolver = context.contentResolver
         val fileName = "$baseName.json"
@@ -140,6 +143,7 @@ class AndroidRawEncoder(
             val json = JSONObject().apply {
                 put("dngFile", "$baseName.dng")
                 put("cameraId", cameraId)
+                put("aspectRatio", aspectRatio.label)
                 put("sensorTimestampNs", result.get(CaptureResult.SENSOR_TIMESTAMP) ?: image.timestamp)
                 put("iso", result.get(CaptureResult.SENSOR_SENSITIVITY) ?: JSONObject.NULL)
                 put("exposureTimeNs", result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: JSONObject.NULL)

@@ -94,6 +94,11 @@ class GlesViewfinder(context: Context) : ViewfinderRenderer {
         glView.requestRender()
     }
 
+    override fun setAspectRatio(ratio: com.phoslit.app.core.AspectRatio) {
+        renderer.setAspectRatio(ratio)
+        glView.requestRender()
+    }
+
     override fun setHistogramEnabled(enabled: Boolean) {
         renderer.histogramEnabled = enabled
         if (enabled) glView.requestRender()

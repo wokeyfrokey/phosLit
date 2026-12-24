@@ -11,6 +11,7 @@ import android.opengl.EGLSurface
 import android.opengl.GLES30
 import android.opengl.GLUtils
 import android.util.Log
+import com.phoslit.app.core.AspectRatio
 import com.phoslit.app.core.CubeLut
 import com.phoslit.app.core.LookParams
 import com.phoslit.app.core.ToneCurveMath
@@ -119,6 +120,7 @@ class OffscreenFilmBaker {
     private var compositeSplitActiveLoc = -1
     private var compositeBypassLoc = -1
     private var compositeCompareSplitLoc = -1
+    private var compositeAspectRectLoc = -1
     private var compositeGrainClumpLoc = -1
     private var compositeHalationContrastLoc = -1
     private var compositePaperDmaxLoc = -1
@@ -138,6 +140,10 @@ class OffscreenFilmBaker {
      *   swapped for 90/270 so the print is upright with centered vignette/CA.
      * @param timeSeedSec deterministic grain + light-leak seed derived from the
      *   capture timestamp, so every frame gets its own organic placement.
+     * @param aspectRatio center-crop applied to the upright output via the
+     *   crop-adjusted uTexMatrix and output FBO size — a real pixel crop that
+     *   matches the viewfinder framing 1:1 (shared AspectRatio math), never a
+     *   letterboxed frame with black bars.
      */
     @Synchronized
     fun bake(
@@ -145,7 +151,8 @@ class OffscreenFilmBaker {
         look: LookParams,
         lut: CubeLut,
         rotationDegrees: Int,
-        timeSeedSec: Float
+        timeSeedSec: Float,
+        aspectRatio: AspectRatio = AspectRatio.RATIO_4_3
     ): ByteArray? {
         lastError = null
         return try {
@@ -159,7 +166,10 @@ class OffscreenFilmBaker {
             val source = decodeScaled(jpegBytes)
                 ?: return fail("JPEG decode failed (${jpegBytes.size} bytes)")
             try {
-                renderAndRead(source, look.clamped(), lut, normalizeDegrees(effectiveDegrees), timeSeedSec)
+                renderAndRead(
+                    source, look.clamped(), lut,
+                    normalizeDegrees(effectiveDegrees), timeSeedSec, aspectRatio
+                )
             } finally {
                 source.recycle()
             }
@@ -459,6 +469,7 @@ class OffscreenFilmBaker {
         compositeSplitActiveLoc = GLES30.glGetUniformLocation(compositeProgram, "uSplitActive")
         compositeBypassLoc = GLES30.glGetUniformLocation(compositeProgram, "uBeforeAfterBypass")
         compositeCompareSplitLoc = GLES30.glGetUniformLocation(compositeProgram, "uCompareSplitX")
+        compositeAspectRectLoc = GLES30.glGetUniformLocation(compositeProgram, "uAspectRect")
         compositeGrainClumpLoc = GLES30.glGetUniformLocation(compositeProgram, "uGrainClump")
         compositeHalationContrastLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationContrast")
         compositePaperDmaxLoc = GLES30.glGetUniformLocation(compositeProgram, "uPaperDmaxTint")
@@ -487,9 +498,10 @@ class OffscreenFilmBaker {
         look: LookParams,
         lut: CubeLut,
         rotationDegrees: Int,
-        timeSeedSec: Float
+        timeSeedSec: Float,
+        aspectRatio: AspectRatio = AspectRatio.RATIO_4_3
     ): ByteArray? {
-        val output = renderComposite(source, look, lut, rotationDegrees, timeSeedSec)
+        val output = renderComposite(source, look, lut, rotationDegrees, timeSeedSec, aspectRatio)
             ?: return null
         try {
             val out = ByteArrayOutputStream(output.width * output.height / 6)
@@ -510,7 +522,8 @@ class OffscreenFilmBaker {
         look: LookParams,
         lut: CubeLut,
         rotationDegrees: Int,
-        timeSeedSec: Float
+        timeSeedSec: Float,
+        aspectRatio: AspectRatio = AspectRatio.RATIO_4_3
     ): Bitmap? {
         val srcW = source.width
         val srcH = source.height
@@ -520,12 +533,24 @@ class OffscreenFilmBaker {
 
         // Output dimensions swap for quarter turns; the print must be upright.
         val swap = rotationDegrees == 90 || rotationDegrees == 270
-        val outW = if (swap) srcH else srcW
-        val outH = if (swap) srcW else srcH
+        var outW = if (swap) srcH else srcW
+        var outH = if (swap) srcW else srcH
         if (outW > maxTextureSize || outH > maxTextureSize) {
             return fail("output ${outW}x$outH exceeds GL_MAX_TEXTURE_SIZE=$maxTextureSize")
         }
-        val texMatrix = rotationMatrix(rotationDegrees)
+        var texMatrix = rotationMatrix(rotationDegrees)
+
+        // Aspect center-crop, computed with the exact same AspectRatio math the
+        // viewfinder mask uses: shrink the output FBO to the crop and fold the
+        // normalized scale/offset into the sampling matrix so every pass
+        // (threshold, clarity downsample, composite) reads the framed region —
+        // a true cropped print with zero black bars and no stretched UVs.
+        val (cropW, cropH) = aspectRatio.cropSizeFor(outW, outH)
+        if (cropW < outW || cropH < outH) {
+            texMatrix = composeCenterCrop(texMatrix, cropW, cropH, outW, outH)
+            outW = cropW
+            outH = cropH
+        }
 
         val srcTex = createBitmapTexture(source)
         val lutTex = createLutTexture(lut)
@@ -744,6 +769,10 @@ class OffscreenFilmBaker {
                 // The DaVinci split wipe is a viewfinder-only comparison tool:
                 // exports (and carousel scene bakes) always render the full frame.
                 GLES30.glUniform1f(compositeCompareSplitLoc, -1f)
+                // Aspect framing is baked as a real center crop (output FBO size +
+                // crop-adjusted uTexMatrix), never as black mask bars: explicitly
+                // disable the viewfinder-only mask here (degenerate sentinel rect).
+                GLES30.glUniform4f(compositeAspectRectLoc, -1f, -1f, -1f, -1f)
 
                 GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
                 GLES30.glBindVertexArray(0)
@@ -895,8 +924,7 @@ class OffscreenFilmBaker {
      * m[5]v + m[13]. Derived so a clockwise rotation by [degrees] places the
      * source's corresponding edge at the output top (verified per quarter turn).
      */
-    private fun rotationMatrix(degrees: Int): FloatArray = when (degrees) {
-        90 -> floatArrayOf(
+    private fun rotationMatrix(degrees: Int): FloatArray = when (degrees) {        90 -> floatArrayOf(
             0f, -1f, 0f, 0f,
             1f, 0f, 0f, 0f,
             0f, 0f, 1f, 0f,
@@ -915,6 +943,41 @@ class OffscreenFilmBaker {
             1f, 0f, 0f, 1f
         )
         else -> IDENTITY_MATRIX
+    }
+
+    /**
+     * Fold a centered (cropW x cropH) window of a (fullW x fullH) output frame
+     * into [base], the upright rotation matrix (column-major mat4 * uv). The
+     * result maps crop-normalized uv to the matching source sub-rect, so all
+     * passes sampling it read exactly the viewfinder-framed region.
+     */
+    private fun composeCenterCrop(
+        base: FloatArray,
+        cropW: Int,
+        cropH: Int,
+        fullW: Int,
+        fullH: Int
+    ): FloatArray {
+        val sx = cropW.toFloat() / fullW
+        val sy = cropH.toFloat() / fullH
+        val ox = (1f - sx) / 2f
+        val oy = (1f - sy) / 2f
+        // A = translate(ox, oy) * scale(sx, sy); returns base * A (column-major).
+        val a = floatArrayOf(
+            sx, 0f, 0f, 0f,
+            0f, sy, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            ox, oy, 0f, 1f
+        )
+        val out = FloatArray(16)
+        for (col in 0..3) {
+            for (row in 0..3) {
+                var sum = 0f
+                for (k in 0..3) sum += base[k * 4 + row] * a[col * 4 + k]
+                out[col * 4 + row] = sum
+            }
+        }
+        return out
     }
 
     private fun compileShader(type: Int, source: String): Int {

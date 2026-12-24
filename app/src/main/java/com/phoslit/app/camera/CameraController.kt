@@ -24,6 +24,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.util.Size
 import android.view.Surface
+import com.phoslit.app.core.AspectRatio
 import com.phoslit.app.core.CaptureMode
 import com.phoslit.app.core.CubeLut
 import com.phoslit.app.core.LookParams
@@ -85,7 +86,8 @@ class CameraController(
         val result: TotalCaptureResult,
         val look: LookParams?,
         val cameraId: String,
-        val characteristics: CameraCharacteristics
+        val characteristics: CameraCharacteristics,
+        val aspectRatio: AspectRatio
     )
 
     /** Per-still metadata registered at capture-completion, consumed by the JPEG stream
@@ -94,7 +96,8 @@ class CameraController(
         val look: LookParams,
         val lut: CubeLut,
         val rotationDegrees: Int,
-        val sensorTimestampMs: Long
+        val sensorTimestampMs: Long,
+        val aspectRatio: AspectRatio
     )
 
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -806,7 +809,8 @@ class CameraController(
         mode: CaptureMode,
         look: LookParams,
         lut: CubeLut,
-        displayRotationDegrees: Int
+        displayRotationDegrees: Int,
+        aspectRatio: AspectRatio = AspectRatio.RATIO_4_3
     ) {
         bgHandler.post {
             val camera = cameraDevice ?: return@post
@@ -870,7 +874,8 @@ class CameraController(
                                         look = look.clamped(),
                                         lut = lut,
                                         rotationDegrees = jpegOrientation,
-                                        sensorTimestampMs = SystemClock.uptimeMillis()
+                                        sensorTimestampMs = SystemClock.uptimeMillis(),
+                                        aspectRatio = aspectRatio
                                     )
                                 )
                             }
@@ -881,7 +886,8 @@ class CameraController(
                                         result = result,
                                         look = look,
                                         cameraId = camId,
-                                        characteristics = chars
+                                        characteristics = chars,
+                                        aspectRatio = aspectRatio
                                     )
                                 )
                             }
@@ -969,7 +975,8 @@ class CameraController(
                         look = still.look,
                         lut = still.lut,
                         rotationDegrees = still.rotationDegrees,
-                        timeSeedSec = timeSeed
+                        timeSeedSec = timeSeed,
+                        aspectRatio = still.aspectRatio
                     )
                     if (baked != null) {
                         rawEncoder.saveFilmJpeg(baseName, baked, System.currentTimeMillis())
@@ -1089,7 +1096,8 @@ class CameraController(
                         characteristics = pending.characteristics,
                         result = pending.result,
                         cameraId = pending.cameraId,
-                        look = pending.look
+                        look = pending.look,
+                        aspectRatio = pending.aspectRatio
                     )
                     success = true
                 } catch (e: Exception) {

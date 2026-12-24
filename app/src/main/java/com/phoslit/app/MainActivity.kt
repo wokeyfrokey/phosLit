@@ -46,6 +46,7 @@ import com.phoslit.app.camera.AndroidRawEncoder
 import com.phoslit.app.camera.CameraController
 import com.phoslit.app.camera.RawLensInfo
 import com.phoslit.app.camera.ZoomStep
+import com.phoslit.app.core.AspectRatio
 import com.phoslit.app.core.CaptureMode
 import com.phoslit.app.core.CubeLut
 import com.phoslit.app.core.LookParams
@@ -53,6 +54,7 @@ import com.phoslit.app.core.LutParser
 import com.phoslit.app.core.RawEncoder
 import com.phoslit.app.core.ViewfinderRenderer
 import com.phoslit.app.databinding.ActivityMainBinding
+import com.phoslit.app.gallery.PhosLitGallery
 import com.phoslit.app.gl.GlesViewfinder
 import com.phoslit.app.gl.PreviewSceneGrader
 import com.phoslit.app.lut.BuiltInFilmLuts
@@ -132,6 +134,20 @@ class MainActivity : AppCompatActivity() {
     /** The LUT currently painted into the viewfinder; handed to the offscreen baker. */
     private var activeLutForBake: CubeLut? = null
     private var captureMode = CaptureMode.RAW_PLUS_FILM
+    private var aspectRatio = AspectRatio.RATIO_4_3
+
+    /** Scoped-storage delete confirmation from the mini gallery (API 30+ flow). */
+    private val galleryDeleteLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        when (result.resultCode) {
+            android.app.Activity.RESULT_OK -> {
+                showStatusPill("Photo deleted")
+                refreshGalleryThumb()
+            }
+            else -> showStatusPill("Delete cancelled")
+        }
+    }
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -211,6 +227,7 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         showStatusPill("RAW capture failed: ${detail ?: "encode error"}")
                     }
+                    if (success && fileName.isNotBlank()) refreshGalleryThumb()
                 }
             },
             onTelemetryUpdated = { iso, exposureNs ->
@@ -223,6 +240,8 @@ class MainActivity : AppCompatActivity() {
         setupViewfinder()
         setupTelemetryBar()
         setupCaptureModeBadge()
+        setupAspectRatioBadge()
+        setupGalleryButton()
         setupPresetCarousel()
         setupShutterDeck()
         setupInlineEditor()
@@ -248,6 +267,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         viewfinder.onResume()
+        refreshGalleryThumb()
         if (hasCameraPermission() && configurePreviewSurface != null) {
             openSelectedCameraIfReady()
         } else if (!hasCameraPermission()) {
@@ -673,7 +693,8 @@ class MainActivity : AppCompatActivity() {
                 mode = captureMode,
                 look = currentLookParams(),
                 lut = activeLutForBake ?: identityLut ?: return@setOnClickListener,
-                displayRotationDegrees = displayRotationDegrees()
+                displayRotationDegrees = displayRotationDegrees(),
+                aspectRatio = aspectRatio
             )
         }
 
@@ -2035,9 +2056,73 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    // ---- aspect framing pill (top telemetry bar, beside the capture-mode badge) ----
+
+    private fun setupAspectRatioBadge() {
+        aspectRatio = AspectRatio.fromName(
+            getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE).getString(KEY_ASPECT_RATIO, null)
+        )
+        applyAspectBadge()
+        // Seed the viewfinder mask before the first frame is ever drawn.
+        viewfinder.setAspectRatio(aspectRatio)
+        binding.tvAspectBadge.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            aspectRatio = aspectRatio.next()
+            applyAspectBadge()
+            getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE)
+                .edit().putString(KEY_ASPECT_RATIO, aspectRatio.name).apply()
+            viewfinder.setAspectRatio(aspectRatio)
+            showStatusPill("Framing ${aspectRatio.label}")
+        }
+    }
+
+    private fun applyAspectBadge() {
+        binding.tvAspectBadge.text = aspectRatio.label
+        binding.tvAspectBadge.setTextColor(
+            if (aspectRatio == AspectRatio.RATIO_4_3) {
+                ContextCompat.getColor(this, R.color.phos_text_secondary)
+            } else {
+                ContextCompat.getColor(this, R.color.phos_accent_amber)
+            }
+        )
+    }
+
+    // ---- mini gallery (DCIM/phosLit only) ----
+
+    private fun setupGalleryButton() {
+        binding.btnGallery.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            PhosLitGallery.show(this, galleryDeleteLauncher) { refreshGalleryThumb() }
+        }
+        refreshGalleryThumb()
+    }
+
+    /** Newest phosLit capture as the shutter-row thumbnail; IO-thread loaded. */
+    private fun refreshGalleryThumb() {
+        lifecycleScope.launch {
+            val newest = withContext(Dispatchers.IO) {
+                PhosLitGallery.queryShots(contentResolver).firstOrNull()
+            }
+            if (newest == null) {
+                binding.btnGallery.setImageDrawable(null)
+                return@launch
+            }
+            val bitmap = withContext(Dispatchers.IO) {
+                runCatching {
+                    contentResolver.loadThumbnail(newest.uri, Size(220, 220), null)
+                }.getOrNull()
+            }
+            if (bitmap != null) {
+                binding.btnGallery.setImageBitmap(bitmap)
+            } else {
+                // Fallback: let ImageView resolve the MediaStore thumbnail itself.
+                binding.btnGallery.setImageURI(newest.uri)
+            }
+        }
+    }
+
     /** Clockwise degrees the sensor frame must rotate to appear upright on screen. */
-    private fun displayRotationDegrees(): Int = when (display?.rotation) {
-        Surface.ROTATION_90 -> 90
+    private fun displayRotationDegrees(): Int = when (display?.rotation) {        Surface.ROTATION_90 -> 90
         Surface.ROTATION_180 -> 180
         Surface.ROTATION_270 -> 270
         else -> 0
@@ -2046,6 +2131,7 @@ class MainActivity : AppCompatActivity() {
     private companion object {
         const val SETTINGS_PREFS = "phoslit_settings"
         const val KEY_CAPTURE_MODE = "capture_mode"
+        const val KEY_ASPECT_RATIO = "aspect_ratio"
     }
 
     private fun hasCameraPermission(): Boolean =

@@ -15,7 +15,8 @@ interface RawEncoder {
         characteristics: CameraCharacteristics,
         result: TotalCaptureResult,
         cameraId: String,
-        look: LookParams?
+        look: LookParams?,
+        aspectRatio: AspectRatio = AspectRatio.RATIO_4_3
     )
 
     /**

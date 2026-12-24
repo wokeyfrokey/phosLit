@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import com.phoslit.app.core.AspectRatio
 import com.phoslit.app.core.CubeLut
 import com.phoslit.app.core.LookParams
 import com.phoslit.app.core.ToneCurveMath
@@ -38,6 +39,10 @@ class LutRenderer(
     /** DaVinci split-wipe divider in screen-uv space; negative = wipe disabled. */
     @Volatile
     private var compareSplitX = -1f
+
+    /** Active capture framing; the mask rect is recomputed per frame from the viewport. */
+    @Volatile
+    private var aspectRatio = AspectRatio.RATIO_4_3
 
     /** Live histogram sampling (only active while the editor's LUT tab toggle is on). */
     @Volatile
@@ -147,6 +152,7 @@ class LutRenderer(
     private var compositeSplitActiveLoc = -1
     private var compositeBypassLoc = -1
     private var compositeCompareSplitLoc = -1
+    private var compositeAspectRectLoc = -1
     private var compositeGrainClumpLoc = -1
     private var compositeHalationContrastLoc = -1
     private var compositePaperDmaxLoc = -1
@@ -183,6 +189,11 @@ class LutRenderer(
     /** Toggle the viewfinder-only split-compare wipe (x in 0..1, negative off). */
     fun setCompareSplit(x: Float) {
         compareSplitX = x
+    }
+
+    /** Set the viewfinder framing mask; the baker crops instead of masking. */
+    fun setAspectRatio(ratio: AspectRatio) {
+        aspectRatio = ratio
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -393,6 +404,21 @@ class LutRenderer(
         // Viewfinder-only DaVinci split wipe; exports never see a non-negative value
         // (the baker hardcodes -1f). Read once per frame for a coherent divider.
         GLES30.glUniform1f(compositeCompareSplitLoc, compareSplitX)
+        // Viewfinder-only aspect framing mask: black letterbox outside the exact
+        // crop region the baker will cut for this ratio (shared AspectRatio math),
+        // plus a faint hairline on the frame edge. vec4(-1) sentinel = disabled,
+        // which is also the GLSL no-uniform default, so 4:3 native never masks.
+        val (cropW, cropH) = aspectRatio.cropSizeFor(viewWidth, viewHeight)
+        if (cropW >= viewWidth && cropH >= viewHeight) {
+            GLES30.glUniform4f(compositeAspectRectLoc, -1f, -1f, -1f, -1f)
+        } else {
+            val halfX = (1f - cropW.toFloat() / viewWidth) / 2f
+            val halfY = (1f - cropH.toFloat() / viewHeight) / 2f
+            GLES30.glUniform4f(
+                compositeAspectRectLoc,
+                halfX, halfY, 1f - halfX, 1f - halfY
+            )
+        }
 
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
 
@@ -584,6 +610,7 @@ class LutRenderer(
         compositeSplitActiveLoc = GLES30.glGetUniformLocation(compositeProgram, "uSplitActive")
         compositeBypassLoc = GLES30.glGetUniformLocation(compositeProgram, "uBeforeAfterBypass")
         compositeCompareSplitLoc = GLES30.glGetUniformLocation(compositeProgram, "uCompareSplitX")
+        compositeAspectRectLoc = GLES30.glGetUniformLocation(compositeProgram, "uAspectRect")
         compositeGrainClumpLoc = GLES30.glGetUniformLocation(compositeProgram, "uGrainClump")
         compositeHalationContrastLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationContrast")
         compositePaperDmaxLoc = GLES30.glGetUniformLocation(compositeProgram, "uPaperDmaxTint")
@@ -991,6 +1018,10 @@ uniform float uCornerSoftness;
 uniform float uPushPull;
 uniform float uBeforeAfterBypass;
 uniform float uCompareSplitX;
+// Viewfinder framing mask in screen uv: (x0,y0,x1,y1). Disabled when the rect
+// is degenerate (unset default vec4(0) or the baker's explicit vec4(-1) bind),
+// so baked/exported pixels are never masked.
+uniform vec4 uAspectRect;
 
 out vec4 fragColor;
 
@@ -1031,10 +1062,30 @@ float curveCoord(float v) {
     return (clamp(v, 0.0, 1.0) * 255.0 + 0.5) / 256.0;
 }
 
+// Viewfinder-only aspect framing: pure black outside the active crop rect with a
+// ~1px #33FFFFFF hairline just inside its edge. Degenerate rects (default/baker
+// sentinel) pass the pixel through untouched, keeping exports unmasked.
+vec4 aspectFrame(vec4 color, vec2 uv) {
+    if (uAspectRect.z <= uAspectRect.x || uAspectRect.w <= uAspectRect.y) {
+        return color;
+    }
+    bool insideX = uv.x >= uAspectRect.x && uv.x <= uAspectRect.z;
+    bool insideY = uv.y >= uAspectRect.y && uv.y <= uAspectRect.w;
+    if (!insideX || !insideY) return vec4(0.0, 0.0, 0.0, 1.0);
+    float dEdge = min(
+        min(uv.x - uAspectRect.x, uAspectRect.z - uv.x),
+        min(uv.y - uAspectRect.y, uAspectRect.w - uv.y)
+    );
+    float hair = max(fwidth(uv.x), fwidth(uv.y)) * 1.5;
+    if (dEdge < hair) return vec4(0.2, 0.2, 0.2, 1.0);
+    return color;
+}
+
 void main() {
     // --- 0) Before/After comparison: long-press on the viewfinder shows the raw frame.
     if (uBeforeAfterBypass > 0.5) {
-        fragColor = vec4(clamp(texture(uCameraTex, vCameraUv).rgb, 0.0, 1.0), 1.0);
+        fragColor = aspectFrame(
+            vec4(clamp(texture(uCameraTex, vCameraUv).rgb, 0.0, 1.0), 1.0), vScreenUv);
         return;
     }
 
@@ -1365,9 +1416,9 @@ void main() {
     //         shows the pristine source frame (no grading, LUT, grain, fade or
     //         vignette); everything right shows the fully graded result.
     if (uCompareSplitX >= 0.0 && vScreenUv.x < uCompareSplitX) {
-        fragColor = vec4(clamp(rawFrame, 0.0, 1.0), 1.0);
+        fragColor = aspectFrame(vec4(clamp(rawFrame, 0.0, 1.0), 1.0), vScreenUv);
     } else {
-        fragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+        fragColor = aspectFrame(vec4(clamp(color, 0.0, 1.0), 1.0), vScreenUv);
     }
 }
 """

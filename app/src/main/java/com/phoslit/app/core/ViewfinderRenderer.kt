@@ -19,6 +19,9 @@ interface ViewfinderRenderer {
     /** DaVinci-style split wipe: left of x shows the raw frame. Negative disables. */
     fun setCompareSplit(x: Float) {}
 
+    /** Aspect framing mask (viewfinder-only; exports crop instead of masking). */
+    fun setAspectRatio(ratio: com.phoslit.app.core.AspectRatio) {}
+
     /** Live histogram tap-back sampling on/off (only meaningful while the editor is open). */
     fun setHistogramEnabled(enabled: Boolean) {}
 

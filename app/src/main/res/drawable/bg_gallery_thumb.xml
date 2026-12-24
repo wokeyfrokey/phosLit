@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shutter-row last-capture thumbnail frame: 10dp rounded dark square with a
+     subtle hairline, mirroring the frosted capsule language. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/phos_surface" />
+    <corners android:radius="10dp" />
+    <stroke
+        android:width="1dp"
+        android:color="@color/phos_track_inactive" />
+</shape>
