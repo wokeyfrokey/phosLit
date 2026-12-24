@@ -2,6 +2,7 @@ package com.phoslit.app.templates
 
 import android.content.Context
 import com.phoslit.app.core.LookParams
+import com.phoslit.app.core.nanOr
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -163,37 +164,37 @@ class TemplateStore(context: Context) : PresetArchive.PresetLutStorage {
                         iconKey = obj.optString("iconKey", PresetIcon.FILM.key),
                         accentHex = obj.optString("accentHex", "#FF9F0A"),
                         lutFileName = lutName,
-                        intensity = obj.optDouble("intensity", 1.0).toFloat().coerceIn(0f, 1f),
-                        grain = obj.optDouble("grain", 0.08).toFloat().coerceIn(0f, 0.4f),
-                        halation = obj.optDouble("halation", 0.15).toFloat().coerceIn(0f, 1f),
-                        vignette = obj.optDouble("vignette", 0.18).toFloat().coerceIn(0f, 1f),
-                        exposureEv = obj.optDouble("exposureEv", 0.0).toFloat().coerceIn(-2f, 2f),
-                        brightness = obj.optDouble("brightness", 0.0).toFloat().coerceIn(-0.5f, 0.5f),
-                        contrast = obj.optDouble("contrast", 1.0).toFloat().coerceIn(0.5f, 1.5f),
-                        highlights = obj.optDouble("highlights", 0.0).toFloat().coerceIn(-1f, 1f),
-                        shadows = obj.optDouble("shadows", 0.0).toFloat().coerceIn(-1f, 1f),
-                        warmth = obj.optDouble("warmth", 0.0).toFloat().coerceIn(-1f, 1f),
-                        bloom = obj.optDouble("bloom", 0.0).toFloat().coerceIn(0f, 1f),
-                        chromaAberration = obj.optDouble("chromaAberration", 0.0).toFloat().coerceIn(0f, 1f),
-                        grainSize = obj.optDouble("grainSize", 1.0).toFloat().coerceIn(0.5f, 2.5f),
-                        fade = obj.optDouble("fade", 0.0).toFloat().coerceIn(0f, 1f),
-                        lensSoftness = obj.optDouble("lensSoftness", 0.0).toFloat().coerceIn(0f, 1f),
-                        highlightRolloff = obj.optDouble("highlightRolloff", 0.0).toFloat().coerceIn(0f, 1f),
-                        colorGrain = obj.optDouble("colorGrain", 0.0).toFloat().coerceIn(0f, 1f),
-                        lightLeak = obj.optDouble("lightLeak", 0.0).toFloat().coerceIn(0f, 1f),
-                        blackFloor = obj.optDouble("blackFloor", 0.0).toFloat().coerceIn(0f, 1f),
-                        whites = obj.optDouble("whites", 0.0).toFloat().coerceIn(-1f, 1f),
-                        blacks = obj.optDouble("blacks", 0.0).toFloat().coerceIn(-1f, 1f),
-                        tint = obj.optDouble("tint", 0.0).toFloat().coerceIn(-1f, 1f),
-                        vibrance = obj.optDouble("vibrance", 0.0).toFloat().coerceIn(-1f, 1f),
-                        saturation = obj.optDouble("saturation", 1.0).toFloat().coerceIn(0f, 2f),
-                        clarity = obj.optDouble("clarity", 0.0).toFloat().coerceIn(-1f, 1f),
-                        dehaze = obj.optDouble("dehaze", 0.0).toFloat().coerceIn(-1f, 1f),
-                        splitShadowHue = obj.optDouble("splitShadowHue", 30.0).toFloat().coerceIn(0f, 360f),
-                        splitShadowSat = obj.optDouble("splitShadowSat", 0.0).toFloat().coerceIn(0f, 1f),
-                        splitHighlightHue = obj.optDouble("splitHighlightHue", 210.0).toFloat().coerceIn(0f, 360f),
-                        splitHighlightSat = obj.optDouble("splitHighlightSat", 0.0).toFloat().coerceIn(0f, 1f),
-                        splitBalance = obj.optDouble("splitBalance", 0.0).toFloat().coerceIn(-1f, 1f),
+                        intensity = obj.optDouble("intensity", 1.0).toFloat().nanOr(1.0f).coerceIn(0f, 1f),
+                        grain = obj.optDouble("grain", 0.08).toFloat().nanOr(0.08f).coerceIn(0f, 0.4f),
+                        halation = obj.optDouble("halation", 0.15).toFloat().nanOr(0.15f).coerceIn(0f, 1f),
+                        vignette = obj.optDouble("vignette", 0.18).toFloat().nanOr(0.18f).coerceIn(0f, 1f),
+                        exposureEv = obj.optDouble("exposureEv", 0.0).toFloat().nanOr(0.0f).coerceIn(-2f, 2f),
+                        brightness = obj.optDouble("brightness", 0.0).toFloat().nanOr(0.0f).coerceIn(-0.5f, 0.5f),
+                        contrast = obj.optDouble("contrast", 1.0).toFloat().nanOr(1.0f).coerceIn(0.5f, 1.5f),
+                        highlights = obj.optDouble("highlights", 0.0).toFloat().nanOr(0.0f).coerceIn(-1f, 1f),
+                        shadows = obj.optDouble("shadows", 0.0).toFloat().nanOr(0.0f).coerceIn(-1f, 1f),
+                        warmth = obj.optDouble("warmth", 0.0).toFloat().nanOr(0.0f).coerceIn(-1f, 1f),
+                        bloom = obj.optDouble("bloom", 0.0).toFloat().nanOr(0.0f).coerceIn(0f, 1f),
+                        chromaAberration = obj.optDouble("chromaAberration", 0.0).toFloat().nanOr(0.0f).coerceIn(0f, 1f),
+                        grainSize = obj.optDouble("grainSize", 1.0).toFloat().nanOr(1.0f).coerceIn(0.5f, 2.5f),
+                        fade = obj.optDouble("fade", 0.0).toFloat().nanOr(0.0f).coerceIn(0f, 1f),
+                        lensSoftness = obj.optDouble("lensSoftness", 0.0).toFloat().nanOr(0.0f).coerceIn(0f, 1f),
+                        highlightRolloff = obj.optDouble("highlightRolloff", 0.0).toFloat().nanOr(0.0f).coerceIn(0f, 1f),
+                        colorGrain = obj.optDouble("colorGrain", 0.0).toFloat().nanOr(0.0f).coerceIn(0f, 1f),
+                        lightLeak = obj.optDouble("lightLeak", 0.0).toFloat().nanOr(0.0f).coerceIn(0f, 1f),
+                        blackFloor = obj.optDouble("blackFloor", 0.0).toFloat().nanOr(0.0f).coerceIn(0f, 1f),
+                        whites = obj.optDouble("whites", 0.0).toFloat().nanOr(0.0f).coerceIn(-1f, 1f),
+                        blacks = obj.optDouble("blacks", 0.0).toFloat().nanOr(0.0f).coerceIn(-1f, 1f),
+                        tint = obj.optDouble("tint", 0.0).toFloat().nanOr(0.0f).coerceIn(-1f, 1f),
+                        vibrance = obj.optDouble("vibrance", 0.0).toFloat().nanOr(0.0f).coerceIn(-1f, 1f),
+                        saturation = obj.optDouble("saturation", 1.0).toFloat().nanOr(1.0f).coerceIn(0f, 2f),
+                        clarity = obj.optDouble("clarity", 0.0).toFloat().nanOr(0.0f).coerceIn(-1f, 1f),
+                        dehaze = obj.optDouble("dehaze", 0.0).toFloat().nanOr(0.0f).coerceIn(-1f, 1f),
+                        splitShadowHue = obj.optDouble("splitShadowHue", 30.0).toFloat().nanOr(30.0f).coerceIn(0f, 360f),
+                        splitShadowSat = obj.optDouble("splitShadowSat", 0.0).toFloat().nanOr(0.0f).coerceIn(0f, 1f),
+                        splitHighlightHue = obj.optDouble("splitHighlightHue", 210.0).toFloat().nanOr(210.0f).coerceIn(0f, 360f),
+                        splitHighlightSat = obj.optDouble("splitHighlightSat", 0.0).toFloat().nanOr(0.0f).coerceIn(0f, 1f),
+                        splitBalance = obj.optDouble("splitBalance", 0.0).toFloat().nanOr(0.0f).coerceIn(-1f, 1f),
                         hslHue = optBandArray(obj, "hslHue"),
                         hslSat = optBandArray(obj, "hslSat"),
                         hslLum = optBandArray(obj, "hslLum"),
@@ -201,11 +202,11 @@ class TemplateStore(context: Context) : PresetArchive.PresetLutStorage {
                         curveRed = optCurve(obj, "curveRed"),
                         curveGreen = optCurve(obj, "curveGreen"),
                         curveBlue = optCurve(obj, "curveBlue"),
-                        grainClump = obj.optDouble("grainClump", 0.0).toFloat().coerceIn(0f, 1f),
-                        halationContrast = obj.optDouble("halationContrast", 0.0).toFloat().coerceIn(0f, 1f),
-                        paperDmaxTint = obj.optDouble("paperDmaxTint", 0.0).toFloat().coerceIn(0f, 1f),
-                        cornerSoftness = obj.optDouble("cornerSoftness", 0.0).toFloat().coerceIn(0f, 1f),
-                        pushPull = obj.optDouble("pushPull", 0.0).toFloat().coerceIn(-2f, 2f)
+                        grainClump = obj.optDouble("grainClump", 0.0).toFloat().nanOr(0.0f).coerceIn(0f, 1f),
+                        halationContrast = obj.optDouble("halationContrast", 0.0).toFloat().nanOr(0.0f).coerceIn(0f, 1f),
+                        paperDmaxTint = obj.optDouble("paperDmaxTint", 0.0).toFloat().nanOr(0.0f).coerceIn(0f, 1f),
+                        cornerSoftness = obj.optDouble("cornerSoftness", 0.0).toFloat().nanOr(0.0f).coerceIn(0f, 1f),
+                        pushPull = obj.optDouble("pushPull", 0.0).toFloat().nanOr(0.0f).coerceIn(-2f, 2f)
                     )
                 )
             }
@@ -367,7 +368,7 @@ class TemplateStore(context: Context) : PresetArchive.PresetLutStorage {
         val out = FloatArray(LookParams.HSL_BANDS)
         val arr = obj.optJSONArray(key) ?: return out
         for (i in 0 until minOf(arr.length(), out.size)) {
-            out[i] = arr.optDouble(i, 0.0).toFloat().coerceIn(-1f, 1f)
+            out[i] = arr.optDouble(i, 0.0).toFloat().nanOr(0f).coerceIn(-1f, 1f)
         }
         return out
     }
@@ -376,7 +377,7 @@ class TemplateStore(context: Context) : PresetArchive.PresetLutStorage {
     private fun optCurve(obj: JSONObject, key: String): FloatArray {
         val arr = obj.optJSONArray(key) ?: return LookParams.IDENTITY_CURVE
         if (arr.length() < 4 || arr.length() % 2 != 0) return LookParams.IDENTITY_CURVE
-        val flat = FloatArray(arr.length()) { arr.optDouble(it, 0.0).toFloat() }
+        val flat = FloatArray(arr.length()) { arr.optDouble(it, 0.0).toFloat().nanOr(0f) }
         return com.phoslit.app.core.ToneCurveMath.sanitize(flat)
     }
 

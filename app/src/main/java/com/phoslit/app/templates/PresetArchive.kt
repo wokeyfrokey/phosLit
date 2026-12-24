@@ -1,6 +1,7 @@
 package com.phoslit.app.templates
 
 import com.phoslit.app.core.LookParams
+import com.phoslit.app.core.nanOr
 import com.phoslit.app.lut.BuiltInFilmLuts
 import org.json.JSONArray
 import org.json.JSONObject
@@ -306,55 +307,57 @@ object PresetArchive {
             val out = FloatArray(LookParams.HSL_BANDS)
             val arr = json.optJSONArray(key) ?: return out
             for (i in 0 until LookParams.HSL_BANDS) {
-                out[i] = if (i < arr.length()) arr.optDouble(i, 0.0).toFloat() else 0f
+                out[i] = if (i < arr.length()) arr.optDouble(i, 0.0).toFloat().nanOr(0f) else 0f
             }
             return out
         }
 
         fun curve(key: String): FloatArray {
+            // Missing key must be TRUE identity [0,0,1,1]; a zero-filled array
+            // sanitizes to a black-crushing curve and silently kills imports.
+            val arr = json.optJSONArray(key) ?: return LookParams.IDENTITY_CURVE
             val out = FloatArray(4)
-            val arr = json.optJSONArray(key) ?: return out
-            out[0] = if (arr.length() > 0) arr.optDouble(0, 0.0).toFloat() else 0f
-            out[1] = if (arr.length() > 1) arr.optDouble(1, 0.0).toFloat() else 0f
-            out[2] = if (arr.length() > 2) arr.optDouble(2, 1.0).toFloat() else 1f
-            out[3] = if (arr.length() > 3) arr.optDouble(3, 1.0).toFloat() else 1f
+            out[0] = if (arr.length() > 0) arr.optDouble(0, 0.0).toFloat().nanOr(0.0f) else 0f
+            out[1] = if (arr.length() > 1) arr.optDouble(1, 0.0).toFloat().nanOr(0.0f) else 0f
+            out[2] = if (arr.length() > 2) arr.optDouble(2, 1.0).toFloat().nanOr(1.0f) else 1f
+            out[3] = if (arr.length() > 3) arr.optDouble(3, 1.0).toFloat().nanOr(1.0f) else 1f
             return out
         }
 
         return LookParams(
             // The cube name lives in the JSON metadata but the on-disk file may
             // have been renamed during import; lutFileName is patched separately.
-            intensity = json.optDouble("intensity", 1.0).toFloat(),
-            grain = json.optDouble("grain", 0.08).toFloat(),
-            halation = json.optDouble("halation", 0.15).toFloat(),
-            vignette = json.optDouble("vignette", 0.18).toFloat(),
-            exposureEv = json.optDouble("exposureEv", 0.0).toFloat(),
-            brightness = json.optDouble("brightness", 0.0).toFloat(),
-            contrast = json.optDouble("contrast", 1.0).toFloat(),
-            highlights = json.optDouble("highlights", 0.0).toFloat(),
-            shadows = json.optDouble("shadows", 0.0).toFloat(),
-            warmth = json.optDouble("warmth", 0.0).toFloat(),
-            bloom = json.optDouble("bloom", 0.0).toFloat(),
-            chromaAberration = json.optDouble("chromaAberration", 0.0).toFloat(),
-            grainSize = json.optDouble("grainSize", 1.0).toFloat(),
-            fade = json.optDouble("fade", 0.0).toFloat(),
-            lensSoftness = json.optDouble("lensSoftness", 0.0).toFloat(),
-            highlightRolloff = json.optDouble("highlightRolloff", 0.0).toFloat(),
-            colorGrain = json.optDouble("colorGrain", 0.0).toFloat(),
-            lightLeak = json.optDouble("lightLeak", 0.0).toFloat(),
-            blackFloor = json.optDouble("blackFloor", 0.0).toFloat(),
-            whites = json.optDouble("whites", 0.0).toFloat(),
-            blacks = json.optDouble("blacks", 0.0).toFloat(),
-            tint = json.optDouble("tint", 0.0).toFloat(),
-            vibrance = json.optDouble("vibrance", 0.0).toFloat(),
-            saturation = json.optDouble("saturation", 1.0).toFloat(),
-            clarity = json.optDouble("clarity", 0.0).toFloat(),
-            dehaze = json.optDouble("dehaze", 0.0).toFloat(),
-            splitShadowHue = json.optDouble("splitShadowHue", 30.0).toFloat(),
-            splitShadowSat = json.optDouble("splitShadowSat", 0.0).toFloat(),
-            splitHighlightHue = json.optDouble("splitHighlightHue", 210.0).toFloat(),
-            splitHighlightSat = json.optDouble("splitHighlightSat", 0.0).toFloat(),
-            splitBalance = json.optDouble("splitBalance", 0.0).toFloat(),
+            intensity = json.optDouble("intensity", 1.0).toFloat().nanOr(1.0f),
+            grain = json.optDouble("grain", 0.08).toFloat().nanOr(0.08f),
+            halation = json.optDouble("halation", 0.15).toFloat().nanOr(0.15f),
+            vignette = json.optDouble("vignette", 0.18).toFloat().nanOr(0.18f),
+            exposureEv = json.optDouble("exposureEv", 0.0).toFloat().nanOr(0.0f),
+            brightness = json.optDouble("brightness", 0.0).toFloat().nanOr(0.0f),
+            contrast = json.optDouble("contrast", 1.0).toFloat().nanOr(1.0f),
+            highlights = json.optDouble("highlights", 0.0).toFloat().nanOr(0.0f),
+            shadows = json.optDouble("shadows", 0.0).toFloat().nanOr(0.0f),
+            warmth = json.optDouble("warmth", 0.0).toFloat().nanOr(0.0f),
+            bloom = json.optDouble("bloom", 0.0).toFloat().nanOr(0.0f),
+            chromaAberration = json.optDouble("chromaAberration", 0.0).toFloat().nanOr(0.0f),
+            grainSize = json.optDouble("grainSize", 1.0).toFloat().nanOr(1.0f),
+            fade = json.optDouble("fade", 0.0).toFloat().nanOr(0.0f),
+            lensSoftness = json.optDouble("lensSoftness", 0.0).toFloat().nanOr(0.0f),
+            highlightRolloff = json.optDouble("highlightRolloff", 0.0).toFloat().nanOr(0.0f),
+            colorGrain = json.optDouble("colorGrain", 0.0).toFloat().nanOr(0.0f),
+            lightLeak = json.optDouble("lightLeak", 0.0).toFloat().nanOr(0.0f),
+            blackFloor = json.optDouble("blackFloor", 0.0).toFloat().nanOr(0.0f),
+            whites = json.optDouble("whites", 0.0).toFloat().nanOr(0.0f),
+            blacks = json.optDouble("blacks", 0.0).toFloat().nanOr(0.0f),
+            tint = json.optDouble("tint", 0.0).toFloat().nanOr(0.0f),
+            vibrance = json.optDouble("vibrance", 0.0).toFloat().nanOr(0.0f),
+            saturation = json.optDouble("saturation", 1.0).toFloat().nanOr(1.0f),
+            clarity = json.optDouble("clarity", 0.0).toFloat().nanOr(0.0f),
+            dehaze = json.optDouble("dehaze", 0.0).toFloat().nanOr(0.0f),
+            splitShadowHue = json.optDouble("splitShadowHue", 30.0).toFloat().nanOr(30.0f),
+            splitShadowSat = json.optDouble("splitShadowSat", 0.0).toFloat().nanOr(0.0f),
+            splitHighlightHue = json.optDouble("splitHighlightHue", 210.0).toFloat().nanOr(210.0f),
+            splitHighlightSat = json.optDouble("splitHighlightSat", 0.0).toFloat().nanOr(0.0f),
+            splitBalance = json.optDouble("splitBalance", 0.0).toFloat().nanOr(0.0f),
             hslHue = bandArray("hslHue"),
             hslSat = bandArray("hslSat"),
             hslLum = bandArray("hslLum"),
@@ -362,11 +365,11 @@ object PresetArchive {
             curveRed = curve("curveRed"),
             curveGreen = curve("curveGreen"),
             curveBlue = curve("curveBlue"),
-            grainClump = json.optDouble("grainClump", 0.0).toFloat(),
-            halationContrast = json.optDouble("halationContrast", 0.0).toFloat(),
-            paperDmaxTint = json.optDouble("paperDmaxTint", 0.0).toFloat(),
-            cornerSoftness = json.optDouble("cornerSoftness", 0.0).toFloat(),
-            pushPull = json.optDouble("pushPull", 0.0).toFloat()
+            grainClump = json.optDouble("grainClump", 0.0).toFloat().nanOr(0.0f),
+            halationContrast = json.optDouble("halationContrast", 0.0).toFloat().nanOr(0.0f),
+            paperDmaxTint = json.optDouble("paperDmaxTint", 0.0).toFloat().nanOr(0.0f),
+            cornerSoftness = json.optDouble("cornerSoftness", 0.0).toFloat().nanOr(0.0f),
+            pushPull = json.optDouble("pushPull", 0.0).toFloat().nanOr(0.0f)
         ).clamped()
     }
 

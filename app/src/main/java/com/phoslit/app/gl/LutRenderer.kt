@@ -54,9 +54,26 @@ class LutRenderer(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var histFrameId = 0
+
+    // No-op frame fast-path state (plain fields: only touched on the GL thread).
+    private var lastDrawnLook: LookParams? = null
+    private var lastDrawnBypass = false
+    private var lastDrawnSplit = Float.NaN
+    private var lastDrawnAspect: AspectRatio? = null
+    private var lastDrawnW = 0
+    private var lastDrawnH = 0
     private var histFbo = 0
     private var histTex = 0
     private var histPixels: ByteBuffer? = null
+    private val histBuffers = arrayOfNulls<ByteArray>(2)
+    private var histWrite = 0
+    @Volatile
+    private var histPublished = 0
+    private val histDeliver = Runnable {
+        val callback = onHistogramFrame
+        val buffer = histBuffers[histPublished]
+        if (callback != null && buffer != null) callback(buffer, HIST_W, HIST_H)
+    }
 
     private var surfaceTexture: SurfaceTexture? = null
     private val stMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
@@ -217,6 +234,7 @@ class LutRenderer(
 
         lutDirty.set(true)
         lastCurve = null
+        lastDrawnLook = null
 
         surfaceTexture?.release()
         val st = SurfaceTexture(cameraTexId)
@@ -238,7 +256,8 @@ class LutRenderer(
     }
 
     override fun onDrawFrame(gl: GL10?) {
-        if (frameAvailable.getAndSet(false)) {
+        val newFrame = frameAvailable.getAndSet(false)
+        if (newFrame) {
             surfaceTexture?.let { st ->
                 runCatching {
                     st.updateTexImage()
@@ -253,6 +272,29 @@ class LutRenderer(
 
         val look = activeLook.get()
         val bypass = bypassGrading.get()
+        // No-op frame fast-path: with RENDERMODE_WHEN_DIRTY a redundant requestRender
+        // must never re-issue the full composite. Safe only when nothing observable
+        // changed: no new camera frame, the look object is identical, and uTime is
+        // inert (uTime feeds exclusively grain/clump/color-grain animation and the
+        // light-leak drift, so both must be neutral). The histogram re-render is a
+        // visible consumer, so sampling frames always draw.
+        val split = compareSplitX
+        val ratio = aspectRatio
+        val timeNeutral = look.grain <= 0.001f && look.lightLeak <= 0.001f
+        if (!newFrame && !histogramEnabled && timeNeutral &&
+            bypass == lastDrawnBypass && split == lastDrawnSplit && ratio == lastDrawnAspect &&
+            viewWidth == lastDrawnW && viewHeight == lastDrawnH &&
+            lastDrawnLook == look
+        ) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            return
+        }
+        lastDrawnLook = look
+        lastDrawnBypass = bypass
+        lastDrawnSplit = split
+        lastDrawnAspect = ratio
+        lastDrawnW = viewWidth
+        lastDrawnH = viewHeight
         // One shared 1/4-res ping-pong blur serves both halation (red-orange) and bloom
         // (neutral diffusion): zero extra FBOs, zero extra passes, skipped when both are off.
         val runGlowPasses = !bypass &&
@@ -442,20 +484,22 @@ class LutRenderer(
         GLES30.glBindVertexArray(0)
     }
 
-    /** Re-bake + upload the 256x1 curve ramp only when the control points changed. */
+    /** Re-bake + upload the 256x1 curve ramp only when the control points changed.
+     *  Hot path: runs every frame, so the unchanged comparison must never allocate. */
     private fun maybeUploadCurveRamp(look: LookParams): Boolean {
         if (curveTexId == 0) return false
-        val current = arrayOf(look.curveLuma, look.curveRed, look.curveGreen, look.curveBlue)
         val last = lastCurve
         if (last != null && last.size == 4 &&
-            last[0].contentEquals(current[0]) && last[1].contentEquals(current[1]) &&
-            last[2].contentEquals(current[2]) && last[3].contentEquals(current[3])
+            last[0].contentEquals(look.curveLuma) &&
+            last[1].contentEquals(look.curveRed) &&
+            last[2].contentEquals(look.curveGreen) &&
+            last[3].contentEquals(look.curveBlue)
         ) {
             return true
         }
         lastCurve = arrayOf(
-            current[0].copyOf(), current[1].copyOf(),
-            current[2].copyOf(), current[3].copyOf()
+            look.curveLuma.copyOf(), look.curveRed.copyOf(),
+            look.curveGreen.copyOf(), look.curveBlue.copyOf()
         )
         if (look.isCurveIdentity()) return true
         val bytes = ToneCurveMath.bakeCurveRampBytes(
@@ -504,10 +548,20 @@ class LutRenderer(
         GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 1)
         GLES30.glReadPixels(0, 0, HIST_W, HIST_H, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buffer)
         buffer.position(0)
-        val copy = ByteArray(HIST_W * HIST_H * 4)
-        buffer.get(copy)
-        val callback = onHistogramFrame
-        if (callback != null) mainHandler.post { callback(copy, HIST_W, HIST_H) }
+        // Double-buffered, zero-allocation delivery: the GL thread writes the
+        // inactive slot while the main thread bins the published one (the view
+        // copies into its own bin arrays synchronously, but two slots keep the
+        // contract safe for any future async consumer).
+        val write = histWrite xor 1
+        var target = histBuffers[write]
+        if (target == null) {
+            target = ByteArray(HIST_W * HIST_H * 4)
+            histBuffers[write] = target
+        }
+        buffer.get(target)
+        histPublished = write
+        histWrite = write
+        if (onHistogramFrame != null) mainHandler.post(histDeliver)
     }
 
     private fun setupHistogramTarget() {
@@ -840,6 +894,11 @@ class LutRenderer(
             histTex = 0
         }
         histPixels = null
+        histBuffers[0] = null
+        histBuffers[1] = null
+        histWrite = 0
+        histPublished = 0
+        lastDrawnLook = null
         deleteQuarterResFbos()
     }
 

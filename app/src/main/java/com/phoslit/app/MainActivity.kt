@@ -887,18 +887,10 @@ class MainActivity : AppCompatActivity() {
         binding.labelHighlights.setOnClickListener { resetToneParam(ToneParam.HIGHLIGHTS) }
         binding.labelShadows.setOnClickListener { resetToneParam(ToneParam.SHADOWS) }
         binding.labelWarmth.setOnClickListener { resetToneParam(ToneParam.WARMTH) }
-        binding.labelIntensity.setOnClickListener {
-            binding.sliderIntensity.value = 100f
-        }
-        binding.labelGrain.setOnClickListener {
-            binding.sliderGrain.value = 8f
-        }
-        binding.labelHalation.setOnClickListener {
-            binding.sliderHalation.value = 15f
-        }
-        binding.labelVignette.setOnClickListener {
-            binding.sliderVignette.value = 18f
-        }
+        binding.labelIntensity.setOnClickListener { resetSliderParam(binding.sliderIntensity, 100f) }
+        binding.labelGrain.setOnClickListener { resetSliderParam(binding.sliderGrain, 8f) }
+        binding.labelHalation.setOnClickListener { resetSliderParam(binding.sliderHalation, 15f) }
+        binding.labelVignette.setOnClickListener { resetSliderParam(binding.sliderVignette, 18f) }
 
         // ---- Optics sliders (optional film-emulation layer; neutral = pure .cube path) ----
         binding.sliderBloom.addOnChangeListener { _, value, _ ->
@@ -997,20 +989,20 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        binding.labelBloom.setOnClickListener { binding.sliderBloom.value = 0f }
-        binding.labelChroma.setOnClickListener { binding.sliderChroma.value = 0f }
-        binding.labelGrainSize.setOnClickListener { binding.sliderGrainSize.value = 100f }
-        binding.labelFade.setOnClickListener { binding.sliderFade.value = 0f }
-        binding.labelSoftness.setOnClickListener { binding.sliderSoftness.value = 0f }
-        binding.labelRolloff.setOnClickListener { binding.sliderRolloff.value = 0f }
-        binding.labelColorGrain.setOnClickListener { binding.sliderColorGrain.value = 0f }
-        binding.labelLightLeak.setOnClickListener { binding.sliderLightLeak.value = 0f }
-        binding.labelBlackFloor.setOnClickListener { binding.sliderBlackFloor.value = 0f }
-        binding.labelGrainClump.setOnClickListener { binding.sliderGrainClump.value = 0f }
-        binding.labelHalationContrast.setOnClickListener { binding.sliderHalationContrast.value = 0f }
-        binding.labelPaperDmax.setOnClickListener { binding.sliderPaperDmax.value = 0f }
-        binding.labelCornerSoftness.setOnClickListener { binding.sliderCornerSoftness.value = 0f }
-        binding.labelPushPull.setOnClickListener { binding.sliderPushPull.value = 0f }
+        binding.labelBloom.setOnClickListener { resetSliderParam(binding.sliderBloom, 0f) }
+        binding.labelChroma.setOnClickListener { resetSliderParam(binding.sliderChroma, 0f) }
+        binding.labelGrainSize.setOnClickListener { resetSliderParam(binding.sliderGrainSize, 100f) }
+        binding.labelFade.setOnClickListener { resetSliderParam(binding.sliderFade, 0f) }
+        binding.labelSoftness.setOnClickListener { resetSliderParam(binding.sliderSoftness, 0f) }
+        binding.labelRolloff.setOnClickListener { resetSliderParam(binding.sliderRolloff, 0f) }
+        binding.labelColorGrain.setOnClickListener { resetSliderParam(binding.sliderColorGrain, 0f) }
+        binding.labelLightLeak.setOnClickListener { resetSliderParam(binding.sliderLightLeak, 0f) }
+        binding.labelBlackFloor.setOnClickListener { resetSliderParam(binding.sliderBlackFloor, 0f) }
+        binding.labelGrainClump.setOnClickListener { resetSliderParam(binding.sliderGrainClump, 0f) }
+        binding.labelHalationContrast.setOnClickListener { resetSliderParam(binding.sliderHalationContrast, 0f) }
+        binding.labelPaperDmax.setOnClickListener { resetSliderParam(binding.sliderPaperDmax, 0f) }
+        binding.labelCornerSoftness.setOnClickListener { resetSliderParam(binding.sliderCornerSoftness, 0f) }
+        binding.labelPushPull.setOnClickListener { resetSliderParam(binding.sliderPushPull, 0f) }
 
         // ---- Grading suite sliders (Cube: whites/blacks; Color: presence + split; HSL: bands) ----
         binding.sliderWhites.addOnChangeListener { _, value, _ ->
@@ -1088,21 +1080,21 @@ class MainActivity : AppCompatActivity() {
         // (The three HSL band sliders are wired in setupGradingControls.)
 
         // Tap-label reset for the grading rows.
-        binding.labelWhites.setOnClickListener { binding.sliderWhites.value = 0f }
-        binding.labelBlacks.setOnClickListener { binding.sliderBlacks.value = 0f }
-        binding.labelTint.setOnClickListener { binding.sliderTint.value = 0f }
-        binding.labelVibrance.setOnClickListener { binding.sliderVibrance.value = 0f }
-        binding.labelSaturation.setOnClickListener { binding.sliderSaturation.value = 100f }
-        binding.labelClarity.setOnClickListener { binding.sliderClarity.value = 0f }
-        binding.labelDehaze.setOnClickListener { binding.sliderDehaze.value = 0f }
-        binding.labelSplitShadowHue.setOnClickListener { binding.sliderSplitShadowHue.value = 30f }
-        binding.labelSplitShadowSat.setOnClickListener { binding.sliderSplitShadowSat.value = 0f }
-        binding.labelSplitHighlightHue.setOnClickListener { binding.sliderSplitHighlightHue.value = 210f }
-        binding.labelSplitHighlightSat.setOnClickListener { binding.sliderSplitHighlightSat.value = 0f }
-        binding.labelSplitBalance.setOnClickListener { binding.sliderSplitBalance.value = 0f }
-        binding.labelHslHue.setOnClickListener { binding.sliderHslHue.value = 0f }
-        binding.labelHslSat.setOnClickListener { binding.sliderHslSat.value = 0f }
-        binding.labelHslLum.setOnClickListener { binding.sliderHslLum.value = 0f }
+        binding.labelWhites.setOnClickListener { resetSliderParam(binding.sliderWhites, 0f) }
+        binding.labelBlacks.setOnClickListener { resetSliderParam(binding.sliderBlacks, 0f) }
+        binding.labelTint.setOnClickListener { resetSliderParam(binding.sliderTint, 0f) }
+        binding.labelVibrance.setOnClickListener { resetSliderParam(binding.sliderVibrance, 0f) }
+        binding.labelSaturation.setOnClickListener { resetSliderParam(binding.sliderSaturation, 100f) }
+        binding.labelClarity.setOnClickListener { resetSliderParam(binding.sliderClarity, 0f) }
+        binding.labelDehaze.setOnClickListener { resetSliderParam(binding.sliderDehaze, 0f) }
+        binding.labelSplitShadowHue.setOnClickListener { resetSliderParam(binding.sliderSplitShadowHue, 30f) }
+        binding.labelSplitShadowSat.setOnClickListener { resetSliderParam(binding.sliderSplitShadowSat, 0f) }
+        binding.labelSplitHighlightHue.setOnClickListener { resetSliderParam(binding.sliderSplitHighlightHue, 210f) }
+        binding.labelSplitHighlightSat.setOnClickListener { resetSliderParam(binding.sliderSplitHighlightSat, 0f) }
+        binding.labelSplitBalance.setOnClickListener { resetSliderParam(binding.sliderSplitBalance, 0f) }
+        binding.labelHslHue.setOnClickListener { resetSliderParam(binding.sliderHslHue, 0f) }
+        binding.labelHslSat.setOnClickListener { resetSliderParam(binding.sliderHslSat, 0f) }
+        binding.labelHslLum.setOnClickListener { resetSliderParam(binding.sliderHslLum, 0f) }
 
         setupGradingControls()
         bindEditableValuePills()
@@ -1184,7 +1176,9 @@ class MainActivity : AppCompatActivity() {
                 .removeSuffix(suffix)
                 .replace(',', '.')
             val typed = parse(cleaned)
-            if (typed != null) {
+            // toFloatOrNull happily accepts "NaN" / "Infinity" text; a
+            // non-finite pill value must never reach the slider or the draft.
+            if (typed != null && typed.isFinite()) {
                 // Slider clamps to range and snaps to stepSize itself; its change
                 // listener then pushes the value to the draft look + viewfinder.
                 slider.value = typed
@@ -1222,6 +1216,16 @@ class MainActivity : AppCompatActivity() {
             ToneParam.SHADOWS -> binding.sliderShadows.value = 0f
             ToneParam.WARMTH -> binding.sliderWarmth.value = 0f
         }
+    }
+
+    /** Shared tap-label reset: same CLOCK_TICK feedback as the tone rows; the
+     *  slider listener then refreshes pill text and the draft look in one hop. */
+    private fun resetSliderParam(
+        slider: com.google.android.material.slider.Slider,
+        neutral: Float
+    ) {
+        binding.root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        slider.value = neutral
     }
 
     private fun selectEditorTab(tab: Int) {

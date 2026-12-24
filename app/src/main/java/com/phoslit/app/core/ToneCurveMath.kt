@@ -27,11 +27,14 @@ object ToneCurveMath {
         val pairs = ArrayList<Pair<Float, Float>>(points.size / 2)
         var i = 0
         while (i + 1 < points.size && pairs.size < MAX_POINTS) {
-            val x = points[i].coerceIn(0f, 1f)
-            val y = points[i + 1].coerceIn(0f, 1f)
-            pairs += x to y
+            val x = points[i]
+            val y = points[i + 1]
+            // NaN survives coerceIn; drop hostile control points outright so a
+            // corrupt curve can never poison a uniform.
+            if (!x.isNaN() && !y.isNaN()) pairs += x.coerceIn(0f, 1f) to y.coerceIn(0f, 1f)
             i += 2
         }
+        if (pairs.size < 2) return floatArrayOf(0f, 0f, 1f, 1f)
         pairs.sortBy { it.first }
         // Enforce strictly increasing x.
         for (j in 1 until pairs.size) {

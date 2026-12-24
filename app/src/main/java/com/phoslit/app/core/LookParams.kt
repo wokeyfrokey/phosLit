@@ -4,6 +4,13 @@ import java.nio.FloatBuffer
 import kotlin.math.abs
 
 /**
+ * coerceIn lets NaN sail through untouched (every NaN comparison is false).
+ * Hostile JSON ("NaN" strings, bare NaN tokens) or typed pill text must be
+ * neutralized to the field's neutral value before range clamping.
+ */
+internal fun Float.nanOr(neutral: Float): Float = if (isNaN()) neutral else this
+
+/**
  * Non-destructive "look" parameters applied live in the GLES composite shader
  * BEFORE the 3D LUT (Lightroom-style Basic panel feeding a creative profile).
  * These never touch the RAW sensor data in the .dng; they are serialized into
@@ -106,37 +113,37 @@ data class LookParams(
 ) {
     /** Hard clamp of every field to its documented safe range before it reaches the GPU or disk. */
     fun clamped(): LookParams = copy(
-        intensity = intensity.coerceIn(0f, 1f),
-        grain = grain.coerceIn(0f, 0.4f),
-        halation = halation.coerceIn(0f, 1f),
-        vignette = vignette.coerceIn(0f, 1f),
-        exposureEv = exposureEv.coerceIn(-2f, 2f),
-        brightness = brightness.coerceIn(-0.5f, 0.5f),
-        contrast = contrast.coerceIn(0.5f, 1.5f),
-        highlights = highlights.coerceIn(-1f, 1f),
-        shadows = shadows.coerceIn(-1f, 1f),
-        warmth = warmth.coerceIn(-1f, 1f),
-        bloom = bloom.coerceIn(0f, 1f),
-        chromaAberration = chromaAberration.coerceIn(0f, 1f),
-        grainSize = grainSize.coerceIn(0.5f, 2.5f),
-        fade = fade.coerceIn(0f, 1f),
-        lensSoftness = lensSoftness.coerceIn(0f, 1f),
-        highlightRolloff = highlightRolloff.coerceIn(0f, 1f),
-        colorGrain = colorGrain.coerceIn(0f, 1f),
-        lightLeak = lightLeak.coerceIn(0f, 1f),
-        blackFloor = blackFloor.coerceIn(0f, 1f),
-        whites = whites.coerceIn(-1f, 1f),
-        blacks = blacks.coerceIn(-1f, 1f),
-        tint = tint.coerceIn(-1f, 1f),
-        vibrance = vibrance.coerceIn(-1f, 1f),
-        saturation = saturation.coerceIn(0f, 2f),
-        clarity = clarity.coerceIn(-1f, 1f),
-        dehaze = dehaze.coerceIn(-1f, 1f),
-        splitShadowHue = splitShadowHue.coerceIn(0f, 360f),
-        splitShadowSat = splitShadowSat.coerceIn(0f, 1f),
-        splitHighlightHue = splitHighlightHue.coerceIn(0f, 360f),
-        splitHighlightSat = splitHighlightSat.coerceIn(0f, 1f),
-        splitBalance = splitBalance.coerceIn(-1f, 1f),
+        intensity = intensity.nanOr(1f).coerceIn(0f, 1f),
+        grain = grain.nanOr(0f).coerceIn(0f, 0.4f),
+        halation = halation.nanOr(0f).coerceIn(0f, 1f),
+        vignette = vignette.nanOr(0f).coerceIn(0f, 1f),
+        exposureEv = exposureEv.nanOr(0f).coerceIn(-2f, 2f),
+        brightness = brightness.nanOr(0f).coerceIn(-0.5f, 0.5f),
+        contrast = contrast.nanOr(1f).coerceIn(0.5f, 1.5f),
+        highlights = highlights.nanOr(0f).coerceIn(-1f, 1f),
+        shadows = shadows.nanOr(0f).coerceIn(-1f, 1f),
+        warmth = warmth.nanOr(0f).coerceIn(-1f, 1f),
+        bloom = bloom.nanOr(0f).coerceIn(0f, 1f),
+        chromaAberration = chromaAberration.nanOr(0f).coerceIn(0f, 1f),
+        grainSize = grainSize.nanOr(1f).coerceIn(0.5f, 2.5f),
+        fade = fade.nanOr(0f).coerceIn(0f, 1f),
+        lensSoftness = lensSoftness.nanOr(0f).coerceIn(0f, 1f),
+        highlightRolloff = highlightRolloff.nanOr(0f).coerceIn(0f, 1f),
+        colorGrain = colorGrain.nanOr(0f).coerceIn(0f, 1f),
+        lightLeak = lightLeak.nanOr(0f).coerceIn(0f, 1f),
+        blackFloor = blackFloor.nanOr(0f).coerceIn(0f, 1f),
+        whites = whites.nanOr(0f).coerceIn(-1f, 1f),
+        blacks = blacks.nanOr(0f).coerceIn(-1f, 1f),
+        tint = tint.nanOr(0f).coerceIn(-1f, 1f),
+        vibrance = vibrance.nanOr(0f).coerceIn(-1f, 1f),
+        saturation = saturation.nanOr(1f).coerceIn(0f, 2f),
+        clarity = clarity.nanOr(0f).coerceIn(-1f, 1f),
+        dehaze = dehaze.nanOr(0f).coerceIn(-1f, 1f),
+        splitShadowHue = splitShadowHue.nanOr(30f).coerceIn(0f, 360f),
+        splitShadowSat = splitShadowSat.nanOr(0f).coerceIn(0f, 1f),
+        splitHighlightHue = splitHighlightHue.nanOr(210f).coerceIn(0f, 360f),
+        splitHighlightSat = splitHighlightSat.nanOr(0f).coerceIn(0f, 1f),
+        splitBalance = splitBalance.nanOr(0f).coerceIn(-1f, 1f),
         hslHue = clampBandArray(hslHue),
         hslSat = clampBandArray(hslSat),
         hslLum = clampBandArray(hslLum),
@@ -144,11 +151,11 @@ data class LookParams(
         curveRed = ToneCurveMath.sanitize(curveRed),
         curveGreen = ToneCurveMath.sanitize(curveGreen),
         curveBlue = ToneCurveMath.sanitize(curveBlue),
-        grainClump = grainClump.coerceIn(0f, 1f),
-        halationContrast = halationContrast.coerceIn(0f, 1f),
-        paperDmaxTint = paperDmaxTint.coerceIn(0f, 1f),
-        cornerSoftness = cornerSoftness.coerceIn(0f, 1f),
-        pushPull = pushPull.coerceIn(-2f, 2f)
+        grainClump = grainClump.nanOr(0f).coerceIn(0f, 1f),
+        halationContrast = halationContrast.nanOr(0f).coerceIn(0f, 1f),
+        paperDmaxTint = paperDmaxTint.nanOr(0f).coerceIn(0f, 1f),
+        cornerSoftness = cornerSoftness.nanOr(0f).coerceIn(0f, 1f),
+        pushPull = pushPull.nanOr(0f).coerceIn(-2f, 2f)
     )
 
     /** True while every channel curve is the straight diagonal (GL branch skipped). */
