@@ -7,6 +7,8 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Size
 import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
@@ -27,6 +29,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import com.phoslit.app.camera.AndroidRawEncoder
 import com.phoslit.app.camera.CameraController
 import com.phoslit.app.camera.RawLensInfo
+import com.phoslit.app.camera.ZoomStep
 import com.phoslit.app.core.CaptureMode
 import com.phoslit.app.core.CubeLut
 import com.phoslit.app.core.LookParams
@@ -72,6 +75,8 @@ class MainActivity : AppCompatActivity() {
     private var isUpdatingSlidersProgrammatically: Boolean = false
 
     private var rawLenses: List<RawLensInfo> = emptyList()
+    private var zoomSteps: List<ZoomStep> = emptyList()
+    private var selectedZoomIndex: Int = 0
     private var selectedCameraId: String? = null
     private var configurePreviewSurface: ((Size) -> Surface)? = null
 
@@ -913,13 +918,28 @@ class MainActivity : AppCompatActivity() {
 
     private fun initializeLensesAndOpenCamera() {
         rawLenses = cameraController.discoverRawLenses()
+        val profile = cameraController.deviceProfile
         if (rawLenses.isEmpty()) {
-            showStatusPill("No RAW-capable back camera found", persistent = true)
+            showStatusPill(
+                if (!profile.hasAnyBackCamera) "No usable back camera on ${profile.deviceSummary}"
+                else "No RAW or JPEG capture stream on ${profile.deviceSummary}",
+                persistent = true
+            )
             return
         }
+        if (!profile.hasAnyRawCapability) {
+            // Friend's phone without RAW sensor access: viewfinder + film JPG still work.
+            showStatusPill("No RAW support on this device — Film JPG mode", persistent = true)
+        }
 
-        if (selectedCameraId == null || rawLenses.none { it.cameraId == selectedCameraId }) {
-            selectedCameraId = (rawLenses.firstOrNull { it.label == "1x" } ?: rawLenses.first()).cameraId
+        zoomSteps = cameraController.discoverZoomSteps()
+        if (selectedCameraId == null || zoomSteps.none { it.cameraId == selectedCameraId }) {
+            selectedZoomIndex = zoomSteps.indexOfFirst { it.totalMagnification in 0.95f..1.05f }
+                .takeIf { it >= 0 } ?: 0
+            selectedCameraId = zoomSteps[selectedZoomIndex].cameraId
+        } else {
+            selectedZoomIndex = zoomSteps.indexOfFirst { it.cameraId == selectedCameraId }
+                .coerceAtLeast(0)
         }
 
         renderLensSwitcherPills()
@@ -933,10 +953,10 @@ class MainActivity : AppCompatActivity() {
         val padV = (5 * density).roundToInt()
         val marginH = (2 * density).roundToInt()
 
-        for (lens in rawLenses) {
-            val isSelected = lens.cameraId == selectedCameraId
+        for ((index, step) in zoomSteps.withIndex()) {
+            val isSelected = index == selectedZoomIndex
             val pill = TextView(this).apply {
-                text = lens.label
+                text = step.label
                 textSize = 11f
                 setPadding(padH, padV, padH, padV)
                 setTextColor(
@@ -956,9 +976,10 @@ class MainActivity : AppCompatActivity() {
                     marginEnd = marginH
                 }
                 setOnClickListener {
-                    if (selectedCameraId == lens.cameraId) return@setOnClickListener
+                    if (selectedZoomIndex == index) return@setOnClickListener
                     performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    selectedCameraId = lens.cameraId
+                    selectedZoomIndex = index
+                    selectedCameraId = step.cameraId
                     renderLensSwitcherPills()
                     openSelectedCameraIfReady()
                 }
@@ -967,10 +988,61 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Relabel only the selected pill live while pinching, e.g. "1x" -> "1.8x". */
+    private fun updateSelectedPillLabel(zoom: Float) {
+        val container = binding.lensSwitcherContainer
+        val pill = container.getChildAt(selectedZoomIndex) as? TextView ?: return
+        val step = zoomSteps.getOrNull(selectedZoomIndex) ?: return
+        val total = step.totalMagnification * (zoom / step.zoomRatio.coerceAtLeast(0.01f))
+        pill.text = if (total % 1f < 0.05f || total % 1f > 0.95f) {
+            "${total.roundToInt()}x"
+        } else {
+            String.format(Locale.US, "%.1fx", total)
+        }
+    }
+
+    // ---- Pinch-to-zoom: fine CONTROL_ZOOM_RATIO control, zero viewfinder UI ----
+    private var pinchAccumZoom = 1f
+
+    private val zoomScaleDetector by lazy {
+        ScaleGestureDetector(
+            this,
+            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScaleBegin(detector: ScaleGestureDetector): Boolean = !isEditorOpen
+
+                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                    if (isEditorOpen) return false
+                    pinchAccumZoom *= detector.scaleFactor
+                    val applied = cameraController.setZoomRatio(pinchAccumZoom)
+                    updateSelectedPillLabel(applied)
+                    return true
+                }
+
+                override fun onScaleEnd(detector: ScaleGestureDetector) {
+                    val limits = cameraController.zoomLimits() ?: return
+                    val current = cameraController.currentZoomRatio
+                    if (current >= limits.second - 0.02f || current <= limits.first + 0.02f) {
+                        showStatusPill("Zoom at hardware limit")
+                    }
+                }
+            }
+        )
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
+                pinchAccumZoom = cameraController.currentZoomRatio
+        }
+        zoomScaleDetector.onTouchEvent(event)
+        return super.dispatchTouchEvent(event)
+    }
+
     private fun openSelectedCameraIfReady() {
         val camId = selectedCameraId ?: return
         val configurer = configurePreviewSurface ?: return
-        cameraController.open(camId, configurer)
+        val zoom = zoomSteps.getOrNull(selectedZoomIndex)?.zoomRatio ?: 1f
+        cameraController.open(camId, zoom, configurer)
         // Characteristics load asynchronously on the camera bg thread; refresh EV controls shortly after.
         binding.root.postDelayed({ refreshHardwareExposureUi() }, 400L)
     }

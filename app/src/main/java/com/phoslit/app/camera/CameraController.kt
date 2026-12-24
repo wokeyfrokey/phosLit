@@ -17,6 +17,7 @@ import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.Image
 import android.media.ImageReader
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
@@ -41,7 +42,32 @@ import kotlin.math.roundToInt
 data class RawLensInfo(
     val cameraId: String,
     val label: String,
-    val focalLengthMm: Float
+    val focalLengthMm: Float,
+    /** 35mm-equivalent focal length, used to derive relative zoom magnification. */
+    val equivalentFocalMm: Float,
+    /** Optical magnification of this lens relative to the device's ~24mm main camera. */
+    val nativeMagnification: Float,
+    val supportsRaw: Boolean,
+    val zoomMin: Float,
+    val zoomMax: Float
+)
+
+/** One tappable zoom step: a physical lens plus the digital/hybrid ratio on top. */
+data class ZoomStep(
+    val label: String,
+    val cameraId: String,
+    val zoomRatio: Float,
+    /** Total magnification vs the main camera (native x digital). */
+    val totalMagnification: Float,
+    val optical: Boolean
+)
+
+/** Runtime hardware capability snapshot so the UI can adapt to any Android device. */
+data class DeviceProfile(
+    val deviceSummary: String,
+    val isS24Ultra: Boolean,
+    val hasAnyRawCapability: Boolean,
+    val hasAnyBackCamera: Boolean
 )
 
 class CameraController(
@@ -104,6 +130,22 @@ class CameraController(
     @Volatile
     private var jpegSurfaceInSession = false
 
+    /** True while the active capture session actually includes the RAW_SURFACE. */
+    @Volatile
+    private var rawSurfaceInSession = false
+
+    // ---- Zoom (CONTROL_ZOOM_RATIO, API 30+; minSdk is 31 so always present) ----
+    /** Ratio the next open() must apply, set from the chosen ZoomStep or a pinch. */
+    @Volatile
+    private var requestedZoomRatio = 1f
+
+    @Volatile
+    var currentZoomRatio = 1f
+        private set
+
+    /** Device-wide camera capability profile, computed once on first access. */
+    val deviceProfile: DeviceProfile by lazy { buildDeviceProfile() }
+
     // Owns a private EGL14 pbuffer context; only ever touched on ioExecutor.
     private val filmBaker = OffscreenFilmBaker()
 
@@ -140,7 +182,8 @@ class CameraController(
     private var lastAutoShutterNs: Long? = null
 
     fun discoverRawLenses(): List<RawLensInfo> {
-        val candidates = mutableListOf<Pair<RawLensInfo, Long>>()
+        val rawCandidates = mutableListOf<Pair<RawLensInfo, Long>>()
+        val fallbackCandidates = mutableListOf<Pair<RawLensInfo, Long>>()
         val ids = try {
             cameraManager.cameraIdList
         } catch (e: Exception) {
@@ -158,49 +201,221 @@ class CameraController(
             val facing = chars.get(CameraCharacteristics.LENS_FACING)
             if (facing != CameraCharacteristics.LENS_FACING_BACK) continue
 
-            val capabilities = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: continue
-            if (!capabilities.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW)) continue
-
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: continue
-            val rawSizes = map.getOutputSizes(ImageFormat.RAW_SENSOR) ?: continue
-            if (rawSizes.isEmpty()) continue
+            val rawSizes = map.getOutputSizes(ImageFormat.RAW_SENSOR)?.takeIf { it.isNotEmpty() }
+            val capabilities = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                ?: IntArray(0)
+            val supportsRaw =
+                capabilities.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) &&
+                    rawSizes != null
 
-            val maxRawPixels = rawSizes.maxOf { it.width.toLong() * it.height.toLong() }
+            // A lens is usable if it can deliver RAW (the core promise) or at least
+            // hardware JPEG (film baking still works on RAW-less mid-range phones).
+            val hasJpeg = map.getOutputSizes(ImageFormat.JPEG)?.isNotEmpty() == true
+            if (!supportsRaw && !hasJpeg) continue
+
             val focalLength = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
                 ?.firstOrNull()
                 ?: continue
 
-            val label = when {
-                focalLength < 3.0f -> "0.6x"
-                focalLength < 8.0f -> "1x"
-                focalLength < 12.0f -> "3x"
-                else -> "5x"
+            // 35mm-equivalent focal from the physical sensor width: eq = f * 43.266 / w.
+            val sensorWidthMm = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width
+            val equivalent = if (sensorWidthMm != null && sensorWidthMm > 0.5f) {
+                focalLength * 43.266f / sensorWidthMm
+            } else {
+                // No sensor size reported: assume typical phone main-sensor geometry so
+                // relative labels degrade gracefully instead of being skipped.
+                focalLength * 5.6f
             }
 
-            candidates.add(RawLensInfo(id, label, focalLength) to maxRawPixels)
+            val zoomRange = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+
+            val info = RawLensInfo(
+                cameraId = id,
+                label = "", // assigned after normalization against the main lens
+                focalLengthMm = focalLength,
+                equivalentFocalMm = equivalent,
+                nativeMagnification = 1f,
+                supportsRaw = supportsRaw,
+                zoomMin = zoomRange?.lower ?: 1f,
+                zoomMax = zoomRange?.upper ?: 1f
+            )
+
+            val maxPixels = buildList {
+                rawSizes?.maxOfOrNull { it.width.toLong() * it.height.toLong() }?.let { add(it) }
+                map.getOutputSizes(ImageFormat.JPEG)
+                    ?.maxOfOrNull { it.width.toLong() * it.height.toLong() }?.let { add(it) }
+            }.maxOrNull() ?: 0L
+
+            if (supportsRaw) rawCandidates.add(info to maxPixels) else fallbackCandidates.add(info to maxPixels)
         }
 
-        // Deduplicate cameras sharing the same focal length (e.g., logical vs physical) by largest RAW sensor
+        val pool = rawCandidates.ifEmpty { fallbackCandidates }
+        if (pool.isEmpty()) return emptyList()
+
+        // Deduplicate cameras sharing the same focal length (logical vs physical
+        // wrappers) keeping the biggest sensor of each group.
         val deduped = linkedMapOf<Int, Pair<RawLensInfo, Long>>()
-        for (entry in candidates) {
+        for (entry in pool) {
             val focalKey = (entry.first.focalLengthMm * 10f).roundToInt()
             val existing = deduped[focalKey]
             if (existing == null || entry.second > existing.second) {
                 deduped[focalKey] = entry
             }
         }
+        val lenses = deduped.values.map { it.first }.sortedBy { it.equivalentFocalMm }
 
-        return deduped.values
-            .map { it.first }
-            .sortedBy { it.focalLengthMm }
+        // "1x" reference = lens closest to a ~24mm-equivalent main camera; fall back
+        // to the second-widest (classic UW+main pairs) or the only lens.
+        val main = lenses.minByOrNull { kotlin.math.abs(it.equivalentFocalMm - 24f) } ?: lenses.first()
+
+        val isUltra = deviceProfile.isS24Ultra
+        return lenses.map { lens ->
+            val magnification = if (isUltra) {
+                // Galaxy S24 Ultra: keep the exact marketing steps of the proven map.
+                when {
+                    lens.focalLengthMm < 3.0f -> 0.6f
+                    lens.focalLengthMm < 8.0f -> 1.0f
+                    lens.focalLengthMm < 12.0f -> 3.0f
+                    else -> 5.0f
+                }
+            } else {
+                (lens.equivalentFocalMm / main.equivalentFocalMm * 10f).roundToInt() / 10f
+            }.coerceAtLeast(0.1f)
+            lens.copy(label = formatMagnification(magnification) + "x", nativeMagnification = magnification)
+        }
+    }
+
+    /**
+     * Tappable zoom steps for the current device: every optical lens at ratio 1,
+     * plus hybrid steps (2x on the main lens, ~10x on the longest lens) whenever
+     * that lens's CONTROL_ZOOM_RATIO_RANGE can actually deliver them. On the
+     * S24 Ultra this yields 0.6x / 1x / 2x / 3x / 5x / 10x; on smaller arrays it
+     * simply yields what the hardware supports.
+     */
+    fun discoverZoomSteps(): List<ZoomStep> {
+        val lenses = discoverRawLenses()
+        if (lenses.isEmpty()) return emptyList()
+
+        val steps = mutableListOf<ZoomStep>()
+        for (lens in lenses) {
+            steps.add(
+                ZoomStep(lens.label, lens.cameraId, 1f, lens.nativeMagnification, optical = true)
+            )
+        }
+        fun addHybrid(lens: RawLensInfo, targetMagnification: Float) {
+            if (lens.nativeMagnification >= targetMagnification) return // already optical
+            val ratio = (targetMagnification / lens.nativeMagnification)
+            if (ratio > lens.zoomMax + 0.001f) return // hardware cannot reach it
+            val clamped = ratio.coerceIn(lens.zoomMin, lens.zoomMax)
+            steps.add(
+                ZoomStep(
+                    label = formatMagnification(targetMagnification) + "x",
+                    cameraId = lens.cameraId,
+                    zoomRatio = clamped,
+                    totalMagnification = lens.nativeMagnification * clamped,
+                    optical = false
+                )
+            )
+        }
+        val main = lenses.minByOrNull { kotlin.math.abs(it.equivalentFocalMm - 24f) }
+        val longest = lenses.maxByOrNull { it.nativeMagnification }
+        main?.let { addHybrid(it, 2f) }
+        longest?.let { addHybrid(it, 10f) }
+
+        return steps.sortedBy { it.totalMagnification }
+    }
+
+    private fun formatMagnification(magnification: Float): String =
+        if (magnification % 1f < 0.05f || magnification % 1f > 0.95f) {
+            magnification.roundToInt().toString()
+        } else {
+            String.format(java.util.Locale.US, "%.1f", magnification)
+        }
+
+    private fun buildDeviceProfile(): DeviceProfile {
+        val model = "${Build.MANUFACTURER} ${Build.MODEL}".uppercase(Locale.US)
+        val device = Build.DEVICE.uppercase(Locale.US)
+        val isUltra = model.contains("S24 ULTRA") || device.startsWith("SM-S928")
+        var anyBack = false
+        var anyRaw = false
+        try {
+            for (id in cameraManager.cameraIdList) {
+                val chars = try {
+                    cameraManager.getCameraCharacteristics(id)
+                } catch (_: Exception) {
+                    continue
+                }
+                if (chars.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) {
+                    continue
+                }
+                anyBack = true
+                val capabilities = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                    ?: IntArray(0)
+                if (capabilities.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) &&
+                    chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                        ?.getOutputSizes(ImageFormat.RAW_SENSOR)?.isNotEmpty() == true
+                ) {
+                    anyRaw = true
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Device profile enumeration failed", e)
+        }
+        val profile = DeviceProfile(
+            deviceSummary = "${Build.MANUFACTURER} ${Build.MODEL}",
+            isS24Ultra = isUltra,
+            hasAnyRawCapability = anyRaw,
+            hasAnyBackCamera = anyBack
+        )
+        Log.i(TAG, "Device profile: $profile")
+        return profile
+    }
+
+    /** Active lens's supported digital-zoom bounds, or null before first open. */
+    fun zoomLimits(): Pair<Float, Float>? {
+        val range = activeCharacteristics?.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+            ?: return null
+        return range.lower to range.upper
+    }
+
+    /**
+     * Applies a digital/hybrid zoom ratio to the live preview and all subsequent
+     * still captures. Clamped to the hardware's CONTROL_ZOOM_RATIO_RANGE; returns
+     * the actually-applied value so callers can reflect the clamp in the UI.
+     */
+    fun setZoomRatio(ratio: Float): Float {
+        val chars = activeCharacteristics
+        val range = chars?.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+        val applied = if (range != null) ratio.coerceIn(range.lower, range.upper) else 1f
+        currentZoomRatio = applied
+        requestedZoomRatio = applied
+        bgHandler.post {
+            val camera = cameraDevice ?: return@post
+            val session = captureSession ?: return@post
+            val surface = previewSurface ?: return@post
+            val active = activeCharacteristics ?: return@post
+            runCatching { startPreview(camera, session, surface, active) }
+                .onFailure { Log.w(TAG, "Zoom update repeat-request refresh failed", it) }
+        }
+        return applied
+    }
+
+    private fun applyZoomControl(builder: CaptureRequest.Builder, chars: CameraCharacteristics) {
+        val range = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) ?: return
+        builder.set(
+            CaptureRequest.CONTROL_ZOOM_RATIO,
+            currentZoomRatio.coerceIn(range.lower, range.upper)
+        )
     }
 
     @SuppressLint("MissingPermission")
-    fun open(cameraId: String, configurePreviewSurface: (Size) -> Surface) {
+    fun open(cameraId: String, zoomRatio: Float = 1f, configurePreviewSurface: (Size) -> Surface) {
         val generation = ++openGeneration
         bgHandler.post {
             if (generation != openGeneration) return@post
             closeInternal()
+            requestedZoomRatio = zoomRatio.coerceAtLeast(1f)
 
             val chars = try {
                 cameraManager.getCameraCharacteristics(cameraId)
@@ -215,10 +430,11 @@ class CameraController(
                 return@post
             }
 
-            val rawSizes = map.getOutputSizes(ImageFormat.RAW_SENSOR)
+            val rawSizes = map.getOutputSizes(ImageFormat.RAW_SENSOR)?.takeIf { it.isNotEmpty() }
             val rawSize = rawSizes?.maxByOrNull { it.width.toLong() * it.height.toLong() }
-            if (rawSize == null) {
-                Log.e(TAG, "Camera $cameraId has no RAW_SENSOR output sizes")
+            // RAW-less devices keep working: the lens is then JPEG-only (film baking).
+            if (rawSize == null && map.getOutputSizes(ImageFormat.JPEG)?.isEmpty() != false) {
+                Log.e(TAG, "Camera $cameraId has neither RAW_SENSOR nor JPEG output sizes")
                 return@post
             }
 
@@ -236,22 +452,33 @@ class CameraController(
                 return@post
             }
 
-            val reader = ImageReader.newInstance(
-                rawSize.width,
-                rawSize.height,
-                ImageFormat.RAW_SENSOR,
-                RAW_MAX_IMAGES
-            )
-            reader.setOnImageAvailableListener({ r ->
-                val image = try {
-                    r.acquireNextImage()
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to acquire RAW image", e)
-                    null
-                } ?: return@setOnImageAvailableListener
+            // Clamp the requested zoom into this lens's hardware range.
+            val zoomRange = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+            currentZoomRatio = if (zoomRange != null) {
+                requestedZoomRatio.coerceIn(zoomRange.lower, zoomRange.upper)
+            } else {
+                1f
+            }
 
-                onImageAvailable(image)
-            }, bgHandler)
+            val reader = rawSize?.let { size ->
+                ImageReader.newInstance(
+                    size.width,
+                    size.height,
+                    ImageFormat.RAW_SENSOR,
+                    RAW_MAX_IMAGES
+                ).apply {
+                    setOnImageAvailableListener({ r ->
+                        val image = try {
+                            r.acquireNextImage()
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Failed to acquire RAW image", e)
+                            null
+                        } ?: return@setOnImageAvailableListener
+
+                        onImageAvailable(image)
+                    }, bgHandler)
+                }
+            }
 
             // Full-res hardware JPEG surface for the film bake (LEVEL_3 devices
             // guarantee preview + RAW_SENSOR + JPEG in one session).
@@ -276,6 +503,7 @@ class CameraController(
             rawReader = reader
             jpegReader = jpeg
             jpegSurfaceInSession = false
+            rawSurfaceInSession = false
 
             // Manual ISO/shutter locks are sensor-specific; drop them when swapping lenses.
             manualIso = null
@@ -293,7 +521,10 @@ class CameraController(
                                 return
                             }
                             cameraDevice = camera
-                            createCaptureSession(camera, surface, reader, jpeg, chars, generation, includeJpeg = jpeg != null)
+                            createCaptureSession(
+                                camera, surface, reader, jpeg, chars, generation,
+                                useRaw = reader != null, useJpeg = jpeg != null
+                            )
                         }
 
                         override fun onDisconnected(camera: CameraDevice) {
@@ -328,17 +559,18 @@ class CameraController(
     private fun createCaptureSession(
         camera: CameraDevice,
         surface: Surface,
-        reader: ImageReader,
+        reader: ImageReader?,
         jpeg: ImageReader?,
         chars: CameraCharacteristics,
         generation: Long,
-        includeJpeg: Boolean
+        useRaw: Boolean,
+        useJpeg: Boolean
     ) {
         try {
             val outputs = buildList {
                 add(OutputConfiguration(surface))
-                add(OutputConfiguration(reader.surface))
-                if (includeJpeg && jpeg != null) add(OutputConfiguration(jpeg.surface))
+                if (useRaw && reader != null) add(OutputConfiguration(reader.surface))
+                if (useJpeg && jpeg != null) add(OutputConfiguration(jpeg.surface))
             }
             val config = SessionConfiguration(
                 SessionConfiguration.SESSION_REGULAR,
@@ -350,19 +582,41 @@ class CameraController(
                             session.close()
                             return
                         }
-                        jpegSurfaceInSession = includeJpeg && jpeg != null
+                        rawSurfaceInSession = useRaw && reader != null
+                        jpegSurfaceInSession = useJpeg && jpeg != null
                         captureSession = session
                         startPreview(camera, session, surface, chars)
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
-                        Log.e(TAG, "Failed to configure CameraCaptureSession (jpeg=$includeJpeg)")
+                        Log.e(TAG, "Failed to configure CameraCaptureSession (raw=$useRaw jpeg=$useJpeg)")
                         session.close()
-                        // Devices without a guaranteed 3-stream session fall back to
-                        // preview + RAW only; film baking is disabled until re-open.
-                        if (includeJpeg && generation == openGeneration && cameraDevice === camera) {
-                            Log.w(TAG, "Retrying capture session without the JPEG surface")
-                            createCaptureSession(camera, surface, reader, jpeg, chars, generation, includeJpeg = false)
+                        if (generation != openGeneration || cameraDevice !== camera) return
+                        // Capability ladder: 3-surface -> preview+RAW -> preview+JPEG.
+                        // Non-LEVEL_3 devices that reject simultaneous streams still
+                        // keep capturing, just with one pipeline dropped.
+                        when {
+                            useRaw && useJpeg -> {
+                                Log.w(TAG, "Retrying capture session without the JPEG surface")
+                                createCaptureSession(
+                                    camera, surface, reader, jpeg, chars, generation,
+                                    useRaw = true, useJpeg = false
+                                )
+                            }
+                            useRaw && !useJpeg && jpeg != null -> {
+                                Log.w(TAG, "RAW session rejected; retrying preview+JPEG (film-only)")
+                                createCaptureSession(
+                                    camera, surface, reader, jpeg, chars, generation,
+                                    useRaw = false, useJpeg = true
+                                )
+                            }
+                            !useRaw && useJpeg && reader != null -> {
+                                Log.w(TAG, "JPEG session rejected; retrying preview+RAW")
+                                createCaptureSession(
+                                    camera, surface, reader, jpeg, chars, generation,
+                                    useRaw = true, useJpeg = false
+                                )
+                            }
                         }
                     }
                 }
@@ -389,6 +643,7 @@ class CameraController(
                 }
                 set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_OFF)
                 set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_OFF)
+                applyZoomControl(this, chars)
                 applyExposureControls(this, chars)
             }
 
@@ -558,15 +813,19 @@ class CameraController(
             val session = captureSession ?: return@post
             val camId = activeCameraId ?: return@post
             val chars = activeCharacteristics ?: return@post
-            val reader = rawReader
+            val reader = rawReader?.takeIf { rawSurfaceInSession }
             val jpeg = jpegReader?.takeIf { jpegSurfaceInSession }
 
             val wantRaw = mode != CaptureMode.FILM_ONLY && reader != null
             val wantJpeg = mode != CaptureMode.RAW_ONLY && jpeg != null
             if (!wantRaw && !wantJpeg) {
                 val reason = when {
-                    mode == CaptureMode.FILM_ONLY -> "No JPEG surface on this lens; film capture unavailable"
-                    reader == null -> "No RAW ImageReader available"
+                    mode == CaptureMode.FILM_ONLY && jpeg == null ->
+                        "No JPEG surface on this lens; film capture unavailable"
+                    mode != CaptureMode.FILM_ONLY && rawReader == null ->
+                        "This lens has no RAW capability on this device"
+                    mode != CaptureMode.FILM_ONLY ->
+                        "RAW stream dropped by the capture session fallback"
                     else -> "Capture surfaces unavailable"
                 }
                 Log.w(TAG, reason)
@@ -591,6 +850,7 @@ class CameraController(
                         // decode, rotate to match, and center vignette/CA correctly.
                         set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
                     }
+                    applyZoomControl(this, chars)
                     applyExposureControls(this, chars)
                 }
 
@@ -859,6 +1119,8 @@ class CameraController(
         previewSurface = null
         activeCameraId = null
         activeCharacteristics = null
+        rawSurfaceInSession = false
+        jpegSurfaceInSession = false
 
         synchronized(correlationLock) {
             for (img in pendingImages.values) {
