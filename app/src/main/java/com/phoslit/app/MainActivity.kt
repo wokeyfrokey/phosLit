@@ -27,6 +27,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import com.phoslit.app.camera.AndroidRawEncoder
 import com.phoslit.app.camera.CameraController
 import com.phoslit.app.camera.RawLensInfo
+import com.phoslit.app.core.CaptureMode
 import com.phoslit.app.core.CubeLut
 import com.phoslit.app.core.LookParams
 import com.phoslit.app.core.LutParser
@@ -34,6 +35,7 @@ import com.phoslit.app.core.RawEncoder
 import com.phoslit.app.core.ViewfinderRenderer
 import com.phoslit.app.databinding.ActivityMainBinding
 import com.phoslit.app.gl.GlesViewfinder
+import com.phoslit.app.lut.BuiltInFilmLuts
 import com.phoslit.app.lut.KotlinLutParser
 import com.phoslit.app.templates.FilmTemplate
 import com.phoslit.app.templates.PresetAdapter
@@ -66,6 +68,7 @@ class MainActivity : AppCompatActivity() {
     private var activeTemplate: FilmTemplate? = null
     private var draftTemplate: FilmTemplate? = null
     private var isEditorOpen: Boolean = false
+    private var editorTab = 0 // 0 = TONE, 1 = LUT, 2 = OPTICS
     private var isUpdatingSlidersProgrammatically: Boolean = false
 
     private var rawLenses: List<RawLensInfo> = emptyList()
@@ -75,6 +78,11 @@ class MainActivity : AppCompatActivity() {
     private var cachedUpdateInfo: UpdateInfo? = null
     private var statusHideJob: Job? = null
     private var identityLut: CubeLut? = null
+    private var lutLoadGeneration = 0
+
+    /** The LUT currently painted into the viewfinder; handed to the offscreen baker. */
+    private var activeLutForBake: CubeLut? = null
+    private var captureMode = CaptureMode.RAW_PLUS_FILM
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -121,7 +129,11 @@ class MainActivity : AppCompatActivity() {
             rawEncoder = rawEncoder,
             onCaptureSaved = { fileName, success ->
                 runOnUiThread {
-                    if (success) {
+                    if (fileName.isBlank()) {
+                        showStatusPill("Capture failed")
+                    } else if (fileName.endsWith(".jpg")) {
+                        showStatusPill(if (success) "Saved Film JPG" else "Film bake failed (RAW kept)")
+                    } else if (success) {
                         showStatusPill("Saved $fileName")
                     } else {
                         showStatusPill("RAW capture failed")
@@ -137,6 +149,7 @@ class MainActivity : AppCompatActivity() {
 
         setupViewfinder()
         setupTelemetryBar()
+        setupCaptureModeBadge()
         setupPresetCarousel()
         setupShutterDeck()
         setupInlineEditor()
@@ -242,7 +255,12 @@ class MainActivity : AppCompatActivity() {
         binding.btnShutter.setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
             triggerShutterFlash()
-            cameraController.captureRaw(currentLookParams())
+            cameraController.capture(
+                mode = captureMode,
+                look = currentLookParams(),
+                lut = activeLutForBake ?: identityLut ?: return@setOnClickListener,
+                displayRotationDegrees = displayRotationDegrees()
+            )
         }
 
         binding.btnQuickImportLut.setOnClickListener {
@@ -272,8 +290,24 @@ class MainActivity : AppCompatActivity() {
             closeInlineEditor(discardChanges = true)
         }
 
+        binding.btnEditorDuplicate.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            duplicateActiveDraft()
+        }
+
+        binding.btnEditorDelete.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            deleteActivePreset()
+        }
+
+        // Category tabs: keep the deck shallow so the viewfinder stays unobstructed.
+        binding.tabTone.setOnClickListener { selectEditorTab(0) }
+        binding.tabFilm.setOnClickListener { selectEditorTab(1) }
+        binding.tabOptics.setOnClickListener { selectEditorTab(2) }
+
+        // ---- Film / LUT sliders ----
         binding.sliderIntensity.addOnChangeListener { _, value, _ ->
-            binding.tvIntensityValue.text = value.roundToInt().toString()
+            binding.tvIntensityValue.text = "${value.roundToInt()}%"
             if (!isUpdatingSlidersProgrammatically) {
                 updateDraftLook { copy(intensity = value / 100f) }
             }
@@ -299,6 +333,219 @@ class MainActivity : AppCompatActivity() {
                 updateDraftLook { copy(vignette = value / 100f) }
             }
         }
+
+        // ---- Tone sliders (applied in-shader before the 3D LUT) ----
+        binding.sliderExposure.addOnChangeListener { _, value, _ ->
+            binding.tvExposureValue.text = formatSigned(value / 10f, 1, "EV")
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(exposureEv = value / 10f) }
+            }
+        }
+
+        binding.sliderBrightness.addOnChangeListener { _, value, _ ->
+            binding.tvBrightnessValue.text = formatSignedInt(value)
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(brightness = value / 100f) }
+            }
+        }
+
+        binding.sliderContrast.addOnChangeListener { _, value, _ ->
+            binding.tvContrastValue.text = value.roundToInt().toString()
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(contrast = value / 100f) }
+            }
+        }
+
+        binding.sliderHighlights.addOnChangeListener { _, value, _ ->
+            binding.tvHighlightsValue.text = formatSignedInt(value)
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(highlights = value / 100f) }
+            }
+        }
+
+        binding.sliderShadows.addOnChangeListener { _, value, _ ->
+            binding.tvShadowsValue.text = formatSignedInt(value)
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(shadows = value / 100f) }
+            }
+        }
+
+        binding.sliderWarmth.addOnChangeListener { _, value, _ ->
+            binding.tvWarmthValue.text = formatSignedInt(value)
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(warmth = value / 100f) }
+            }
+        }
+
+        // Tapping a slider's label resets that parameter to its neutral default.
+        binding.labelExposure.setOnClickListener { resetToneParam(ToneParam.EXPOSURE) }
+        binding.labelBrightness.setOnClickListener { resetToneParam(ToneParam.BRIGHTNESS) }
+        binding.labelContrast.setOnClickListener { resetToneParam(ToneParam.CONTRAST) }
+        binding.labelHighlights.setOnClickListener { resetToneParam(ToneParam.HIGHLIGHTS) }
+        binding.labelShadows.setOnClickListener { resetToneParam(ToneParam.SHADOWS) }
+        binding.labelWarmth.setOnClickListener { resetToneParam(ToneParam.WARMTH) }
+        binding.labelIntensity.setOnClickListener {
+            binding.sliderIntensity.value = 100f
+        }
+        binding.labelGrain.setOnClickListener {
+            binding.sliderGrain.value = 8f
+        }
+        binding.labelHalation.setOnClickListener {
+            binding.sliderHalation.value = 15f
+        }
+        binding.labelVignette.setOnClickListener {
+            binding.sliderVignette.value = 18f
+        }
+
+        // ---- Optics sliders (optional film-emulation layer; neutral = pure .cube path) ----
+        binding.sliderBloom.addOnChangeListener { _, value, _ ->
+            binding.tvBloomValue.text = value.roundToInt().toString()
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(bloom = value / 100f) }
+            }
+        }
+
+        binding.sliderChroma.addOnChangeListener { _, value, _ ->
+            binding.tvChromaValue.text = value.roundToInt().toString()
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(chromaAberration = value / 100f) }
+            }
+        }
+
+        binding.sliderGrainSize.addOnChangeListener { _, value, _ ->
+            binding.tvGrainSizeValue.text =
+                String.format(Locale.US, "%.1fx", value / 100f)
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(grainSize = value / 100f) }
+            }
+        }
+
+        binding.sliderFade.addOnChangeListener { _, value, _ ->
+            binding.tvFadeValue.text = value.roundToInt().toString()
+            if (!isUpdatingSlidersProgrammatically) {
+                updateDraftLook { copy(fade = value / 100f) }
+            }
+        }
+
+        binding.labelBloom.setOnClickListener { binding.sliderBloom.value = 0f }
+        binding.labelChroma.setOnClickListener { binding.sliderChroma.value = 0f }
+        binding.labelGrainSize.setOnClickListener { binding.sliderGrainSize.value = 100f }
+        binding.labelFade.setOnClickListener { binding.sliderFade.value = 0f }
+
+        setupHardwareExposureControls()
+    }
+
+    private enum class ToneParam { EXPOSURE, BRIGHTNESS, CONTRAST, HIGHLIGHTS, SHADOWS, WARMTH }
+
+    private fun resetToneParam(param: ToneParam) {
+        binding.root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        when (param) {
+            ToneParam.EXPOSURE -> binding.sliderExposure.value = 0f
+            ToneParam.BRIGHTNESS -> binding.sliderBrightness.value = 0f
+            ToneParam.CONTRAST -> binding.sliderContrast.value = 100f
+            ToneParam.HIGHLIGHTS -> binding.sliderHighlights.value = 0f
+            ToneParam.SHADOWS -> binding.sliderShadows.value = 0f
+            ToneParam.WARMTH -> binding.sliderWarmth.value = 0f
+        }
+    }
+
+    private fun selectEditorTab(tab: Int) {
+        if (tab == editorTab) return
+        editorTab = tab
+        binding.root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        binding.toneTabGroup.visibility = if (tab == 0) View.VISIBLE else View.GONE
+        binding.filmTabGroup.visibility = if (tab == 1) View.VISIBLE else View.GONE
+        binding.opticsTabGroup.visibility = if (tab == 2) View.VISIBLE else View.GONE
+
+        val activeBg = R.drawable.bg_pill_active
+        val idleBg = R.drawable.bg_pill_translucent
+        val amber = ContextCompat.getColor(this, R.color.phos_accent_amber)
+        val muted = ContextCompat.getColor(this, R.color.phos_text_secondary)
+        binding.tabTone.setBackgroundResource(if (tab == 0) activeBg else idleBg)
+        binding.tabTone.setTextColor(if (tab == 0) amber else muted)
+        binding.tabFilm.setBackgroundResource(if (tab == 1) activeBg else idleBg)
+        binding.tabFilm.setTextColor(if (tab == 1) amber else muted)
+        binding.tabOptics.setBackgroundResource(if (tab == 2) activeBg else idleBg)
+        binding.tabOptics.setTextColor(if (tab == 2) amber else muted)
+    }
+
+    private fun setupHardwareExposureControls() {
+        binding.btnEvDown.setOnClickListener { nudgeHardwareEv(-1) }
+        binding.btnEvUp.setOnClickListener { nudgeHardwareEv(+1) }
+        binding.btnEvValue.setOnClickListener {
+            // Tap to zero out hardware EV compensation.
+            binding.root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            applyHardwareEv(0f)
+        }
+        binding.btnManualLock.setOnClickListener {
+            binding.root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            val engaged = cameraController.toggleManualExposure()
+            if (!engaged && !cameraController.isManualExposureActive()) {
+                showStatusPill("No exposure solution yet to lock")
+            }
+            refreshHardwareExposureUi()
+        }
+        refreshHardwareExposureUi()
+    }
+
+    private fun nudgeHardwareEv(direction: Int) {
+        binding.root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        val current = cameraController.currentExposureEv()
+        val (minEv, maxEv) = cameraController.exposureEvRange()
+        if (minEv == 0f && maxEv == 0f) {
+            showStatusPill("Camera has no EV compensation range")
+            return
+        }
+        // Quantize to the sensor's own step by nudging one index unit at a time.
+        val stepEv = if (current != 0f) {
+            // Reuse the applied quantized magnitude; fall back to 1/3 EV for the first move.
+            1f / 3f
+        } else 1f / 3f
+        val target = (current + direction * stepEv).coerceIn(minEv, maxEv)
+        applyHardwareEv(target)
+    }
+
+    private fun applyHardwareEv(targetEv: Float) {
+        cameraController.setExposureEv(targetEv)
+        refreshHardwareExposureUi()
+    }
+
+    private fun refreshHardwareExposureUi() {
+        val appliedEv = cameraController.currentExposureEv()
+        binding.btnEvValue.text = formatSigned(appliedEv, 1, "EV")
+        val (minEv, maxEv) = cameraController.exposureEvRange()
+        val supported = !(minEv == 0f && maxEv == 0f)
+        binding.btnEvDown.isEnabled = supported
+        binding.btnEvUp.isEnabled = supported
+        binding.btnEvValue.alpha = if (supported) 1f else 0.4f
+        binding.btnEvDown.alpha = if (supported) 1f else 0.4f
+        binding.btnEvUp.alpha = if (supported) 1f else 0.4f
+
+        val manual = cameraController.isManualExposureActive()
+        binding.btnManualLock.text = if (manual) "MANUAL" else "AUTO"
+        binding.btnManualLock.setBackgroundResource(
+            if (manual) R.drawable.bg_pill_active else R.drawable.bg_pill_translucent
+        )
+        binding.btnManualLock.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (manual) R.color.phos_accent_amber else R.color.phos_text_secondary
+            )
+        )
+    }
+
+    private fun formatSigned(value: Float, decimals: Int, suffix: String): String {
+        val rounded = if (decimals == 1) (value * 10f).roundToInt() / 10f else value.roundToInt().toFloat()
+        val sign = if (rounded > 0f) "+" else if (rounded < 0f) "-" else "+"
+        val abs = if (decimals == 1) String.format(Locale.US, "%.1f", kotlin.math.abs(rounded))
+        else kotlin.math.abs(rounded).roundToInt().toString()
+        return "$sign$abs$suffix"
+    }
+
+    private fun formatSignedInt(value: Float): String {
+        val int = value.roundToInt()
+        val sign = if (int > 0) "+" else ""
+        return "$sign$int"
     }
 
     private fun loadInitialTemplates() {
@@ -317,27 +564,47 @@ class MainActivity : AppCompatActivity() {
     private fun applyTemplateToViewfinder(template: FilmTemplate) {
         viewfinder.setLook(template.toLookParams())
         val lutName = template.lutFileName
-        binding.tvActiveLutBadge.text = lutName?.removeSuffix(".cube") ?: "Identity"
+        binding.tvActiveLutBadge.text = BuiltInFilmLuts.displayLabel(lutName) ?: "Identity"
 
         if (lutName.isNullOrBlank()) {
-            identityLut?.let { viewfinder.setLut(it) }
+            identityLut?.let { pushLutToViewfinder(it) }
             return
         }
 
+        val generation = ++lutLoadGeneration
         lifecycleScope.launch {
+            // Curated procedural builtin: LUTs never touch disk; cached in-memory.
+            if (BuiltInFilmLuts.isBuiltin(lutName)) {
+                val built = BuiltInFilmLuts.get(BuiltInFilmLuts.keyOf(lutName))
+                if (generation != lutLoadGeneration) return@launch
+                if (built != null) {
+                    pushLutToViewfinder(built)
+                    binding.tvActiveLutBadge.text = built.title
+                } else {
+                    identityLut?.let { pushLutToViewfinder(it) }
+                    showStatusPill("Unknown built-in LUT: ${BuiltInFilmLuts.keyOf(lutName)}")
+                }
+                return@launch
+            }
+
             val bytes = withContext(Dispatchers.IO) {
                 templateStore.readLutBytes(lutName)
             }
+            // A newer selection may have landed while we were reading disk.
+            if (generation != lutLoadGeneration) return@launch
+
             if (bytes == null) {
-                identityLut?.let { viewfinder.setLut(it) }
+                identityLut?.let { pushLutToViewfinder(it) }
                 return@launch
             }
             try {
                 val parsed = lutParser.parse(bytes, lutName.removeSuffix(".cube"))
-                viewfinder.setLut(parsed)
+                if (generation != lutLoadGeneration) return@launch
+                pushLutToViewfinder(parsed)
                 binding.tvActiveLutBadge.text = parsed.title
             } catch (e: Exception) {
-                identityLut?.let { viewfinder.setLut(it) }
+                if (generation != lutLoadGeneration) return@launch
+                identityLut?.let { pushLutToViewfinder(it) }
                 showStatusPill("LUT load error: ${e.message ?: "invalid .cube"}")
             }
         }
@@ -350,21 +617,93 @@ class MainActivity : AppCompatActivity() {
         binding.btnEditorIcon.text = PresetIcon.fromKey(template.iconKey).glyph
         binding.etPresetName.setText(template.name)
         binding.tvEditorLutName.text =
-            "LUT: ${template.lutFileName ?: "Identity (None)"}"
+            "LUT: ${BuiltInFilmLuts.displayLabel(template.lutFileName) ?: "Identity (None)"}"
 
         isUpdatingSlidersProgrammatically = true
+        // Film / LUT
         binding.sliderIntensity.value = (template.intensity * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
-        binding.sliderGrain.value = (template.grain * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
+        binding.sliderGrain.value = (template.grain * 100f).roundToInt().toFloat().coerceIn(0f, 40f)
         binding.sliderHalation.value = (template.halation * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
         binding.sliderVignette.value = (template.vignette * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
-        binding.tvIntensityValue.text = binding.sliderIntensity.value.roundToInt().toString()
+        binding.tvIntensityValue.text = "${binding.sliderIntensity.value.roundToInt()}%"
         binding.tvGrainValue.text = binding.sliderGrain.value.roundToInt().toString()
         binding.tvHalationValue.text = binding.sliderHalation.value.roundToInt().toString()
         binding.tvVignetteValue.text = binding.sliderVignette.value.roundToInt().toString()
+        // Tone
+        binding.sliderExposure.value = (template.exposureEv * 10f).roundToInt().toFloat().coerceIn(-20f, 20f)
+        binding.sliderBrightness.value = (template.brightness * 100f).roundToInt().toFloat().coerceIn(-50f, 50f)
+        binding.sliderContrast.value = (template.contrast * 100f).roundToInt().toFloat().coerceIn(50f, 150f)
+        binding.sliderHighlights.value = (template.highlights * 100f).roundToInt().toFloat().coerceIn(-100f, 100f)
+        binding.sliderShadows.value = (template.shadows * 100f).roundToInt().toFloat().coerceIn(-100f, 100f)
+        binding.sliderWarmth.value = (template.warmth * 100f).roundToInt().toFloat().coerceIn(-100f, 100f)
+        binding.tvExposureValue.text = formatSigned(binding.sliderExposure.value / 10f, 1, "EV")
+        binding.tvBrightnessValue.text = formatSignedInt(binding.sliderBrightness.value)
+        binding.tvContrastValue.text = binding.sliderContrast.value.roundToInt().toString()
+        binding.tvHighlightsValue.text = formatSignedInt(binding.sliderHighlights.value)
+        binding.tvShadowsValue.text = formatSignedInt(binding.sliderShadows.value)
+        binding.tvWarmthValue.text = formatSignedInt(binding.sliderWarmth.value)
+        // Optics
+        binding.sliderBloom.value = (template.bloom * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
+        binding.sliderChroma.value = (template.chromaAberration * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
+        binding.sliderGrainSize.value = (template.grainSize * 100f).roundToInt().toFloat().coerceIn(50f, 250f)
+        binding.sliderFade.value = (template.fade * 100f).roundToInt().toFloat().coerceIn(0f, 100f)
+        binding.tvBloomValue.text = binding.sliderBloom.value.roundToInt().toString()
+        binding.tvChromaValue.text = binding.sliderChroma.value.roundToInt().toString()
+        binding.tvGrainSizeValue.text = String.format(Locale.US, "%.1fx", binding.sliderGrainSize.value / 100f)
+        binding.tvFadeValue.text = binding.sliderFade.value.roundToInt().toString()
         isUpdatingSlidersProgrammatically = false
+
+        // Reset to the TONE tab each time the editor opens.
+        selectEditorTab(0)
 
         binding.cameraControlsGroup.visibility = View.GONE
         binding.editorSheet.visibility = View.VISIBLE
+    }
+
+    private fun duplicateActiveDraft() {
+        val source = draftTemplate ?: activeTemplate ?: return
+        val copy = templateStore.createNewTemplate(templates.size).copy(
+            name = "${source.name} copy",
+            iconKey = source.iconKey,
+            lutFileName = source.lutFileName,
+            intensity = source.intensity,
+            grain = source.grain,
+            halation = source.halation,
+            vignette = source.vignette,
+            exposureEv = source.exposureEv,
+            brightness = source.brightness,
+            contrast = source.contrast,
+            highlights = source.highlights,
+            shadows = source.shadows,
+            warmth = source.warmth,
+            bloom = source.bloom,
+            chromaAberration = source.chromaAberration,
+            grainSize = source.grainSize,
+            fade = source.fade
+        )
+        templates = templateStore.upsertTemplate(copy)
+        draftTemplate = copy
+        activeTemplate = copy
+        selectTemplate(copy)
+        openInlineEditor(copy)
+        showStatusPill("Duplicated to ${copy.name}")
+    }
+
+    private fun deleteActivePreset() {
+        val target = draftTemplate ?: activeTemplate ?: return
+        if (templates.size <= 1) {
+            showStatusPill("Cannot delete the last preset")
+            return
+        }
+        val remaining = templates.filterNot { it.id == target.id }.toMutableList()
+        templateStore.saveTemplates(remaining)
+        templates = remaining
+        isEditorOpen = false
+        draftTemplate = null
+        binding.editorSheet.visibility = View.GONE
+        binding.cameraControlsGroup.visibility = View.VISIBLE
+        selectTemplate(remaining.first())
+        showStatusPill("Deleted ${target.name}")
     }
 
     private fun updateDraftLook(transform: FilmTemplate.() -> FilmTemplate) {
@@ -431,12 +770,13 @@ class MainActivity : AppCompatActivity() {
                     templateStore.saveLutBytes(displayName, bytes)
                 }
 
-                viewfinder.setLut(parsedLut)
+                pushLutToViewfinder(parsedLut)
                 binding.tvActiveLutBadge.text = parsedLut.title
 
                 if (isEditorOpen) {
                     updateDraftLook { copy(lutFileName = savedFileName) }
-                    binding.tvEditorLutName.text = "LUT: $savedFileName"
+                    binding.tvEditorLutName.text =
+                        "LUT: ${BuiltInFilmLuts.displayLabel(savedFileName) ?: savedFileName}"
                 } else {
                     val target = activeTemplate ?: return@launch
                     val updated = target.copy(lutFileName = savedFileName)
@@ -464,6 +804,41 @@ class MainActivity : AppCompatActivity() {
 
     private fun currentLookParams(): LookParams =
         (if (isEditorOpen) draftTemplate else activeTemplate)?.toLookParams() ?: LookParams()
+
+    /** Single funnel so the baker always gets exactly the viewfinder's current LUT. */
+    private fun pushLutToViewfinder(lut: CubeLut) {
+        activeLutForBake = lut
+        viewfinder.setLut(lut)
+    }
+
+    private fun setupCaptureModeBadge() {
+        captureMode = CaptureMode.fromName(
+            getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE).getString(KEY_CAPTURE_MODE, null)
+        )
+        binding.tvRawBadge.text = captureMode.badgeText
+        binding.tvRawBadge.isClickable = true
+        binding.tvRawBadge.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            captureMode = captureMode.next()
+            binding.tvRawBadge.text = captureMode.badgeText
+            getSharedPreferences(SETTINGS_PREFS, MODE_PRIVATE)
+                .edit().putString(KEY_CAPTURE_MODE, captureMode.name).apply()
+            showStatusPill(captureMode.badgeText)
+        }
+    }
+
+    /** Clockwise degrees the sensor frame must rotate to appear upright on screen. */
+    private fun displayRotationDegrees(): Int = when (display?.rotation) {
+        Surface.ROTATION_90 -> 90
+        Surface.ROTATION_180 -> 180
+        Surface.ROTATION_270 -> 270
+        else -> 0
+    }
+
+    private companion object {
+        const val SETTINGS_PREFS = "phoslit_settings"
+        const val KEY_CAPTURE_MODE = "capture_mode"
+    }
 
     private fun hasCameraPermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
@@ -537,6 +912,8 @@ class MainActivity : AppCompatActivity() {
         val camId = selectedCameraId ?: return
         val configurer = configurePreviewSurface ?: return
         cameraController.open(camId, configurer)
+        // Characteristics load asynchronously on the camera bg thread; refresh EV controls shortly after.
+        binding.root.postDelayed({ refreshHardwareExposureUi() }, 400L)
     }
 
     private fun triggerShutterFlash() {

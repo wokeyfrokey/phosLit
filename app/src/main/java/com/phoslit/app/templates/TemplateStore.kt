@@ -31,15 +31,35 @@ data class FilmTemplate(
     val intensity: Float,
     val grain: Float,
     val halation: Float,
-    val vignette: Float
+    val vignette: Float,
+    val exposureEv: Float = 0.0f,
+    val brightness: Float = 0.0f,
+    val contrast: Float = 1.0f,
+    val highlights: Float = 0.0f,
+    val shadows: Float = 0.0f,
+    val warmth: Float = 0.0f,
+    val bloom: Float = 0.0f,
+    val chromaAberration: Float = 0.0f,
+    val grainSize: Float = 1.0f,
+    val fade: Float = 0.0f
 ) {
     fun toLookParams(): LookParams = LookParams(
         lutFileName = lutFileName,
         intensity = intensity,
         grain = grain,
         halation = halation,
-        vignette = vignette
-    )
+        vignette = vignette,
+        exposureEv = exposureEv,
+        brightness = brightness,
+        contrast = contrast,
+        highlights = highlights,
+        shadows = shadows,
+        warmth = warmth,
+        bloom = bloom,
+        chromaAberration = chromaAberration,
+        grainSize = grainSize,
+        fade = fade
+    ).clamped()
 }
 
 class TemplateStore(context: Context) {
@@ -73,9 +93,19 @@ class TemplateStore(context: Context) {
                         accentHex = obj.optString("accentHex", "#FF9F0A"),
                         lutFileName = lutName,
                         intensity = obj.optDouble("intensity", 1.0).toFloat().coerceIn(0f, 1f),
-                        grain = obj.optDouble("grain", 0.08).toFloat().coerceIn(0f, 1f),
+                        grain = obj.optDouble("grain", 0.08).toFloat().coerceIn(0f, 0.4f),
                         halation = obj.optDouble("halation", 0.15).toFloat().coerceIn(0f, 1f),
-                        vignette = obj.optDouble("vignette", 0.18).toFloat().coerceIn(0f, 1f)
+                        vignette = obj.optDouble("vignette", 0.18).toFloat().coerceIn(0f, 1f),
+                        exposureEv = obj.optDouble("exposureEv", 0.0).toFloat().coerceIn(-2f, 2f),
+                        brightness = obj.optDouble("brightness", 0.0).toFloat().coerceIn(-0.5f, 0.5f),
+                        contrast = obj.optDouble("contrast", 1.0).toFloat().coerceIn(0.5f, 1.5f),
+                        highlights = obj.optDouble("highlights", 0.0).toFloat().coerceIn(-1f, 1f),
+                        shadows = obj.optDouble("shadows", 0.0).toFloat().coerceIn(-1f, 1f),
+                        warmth = obj.optDouble("warmth", 0.0).toFloat().coerceIn(-1f, 1f),
+                        bloom = obj.optDouble("bloom", 0.0).toFloat().coerceIn(0f, 1f),
+                        chromaAberration = obj.optDouble("chromaAberration", 0.0).toFloat().coerceIn(0f, 1f),
+                        grainSize = obj.optDouble("grainSize", 1.0).toFloat().coerceIn(0.5f, 2.5f),
+                        fade = obj.optDouble("fade", 0.0).toFloat().coerceIn(0f, 1f)
                     )
                 )
             }
@@ -84,13 +114,29 @@ class TemplateStore(context: Context) {
                 saveTemplates(defaults)
                 defaults
             } else {
-                list
+                mergeMissingBuiltinPresets(list)
             }
         } catch (_: Exception) {
             val defaults = defaultTemplates()
             saveTemplates(defaults)
             defaults
         }
+    }
+
+    /**
+     * One-time migration for existing installs: appends any curated `builtin:` presets
+     * that are absent, without touching or renaming user-created presets. If a user later
+     * deletes a built-in preset it stays deleted (the migration flag runs once).
+     */
+    private fun mergeMissingBuiltinPresets(list: ArrayList<FilmTemplate>): MutableList<FilmTemplate> {
+        if (prefs.getBoolean(KEY_BUILTIN_PACK_MIGRATED, false)) return list
+        val missing = defaultTemplates().filter { d -> list.none { it.id == d.id } }
+        if (missing.isNotEmpty()) {
+            list.addAll(missing)
+            saveTemplates(list)
+        }
+        prefs.edit().putBoolean(KEY_BUILTIN_PACK_MIGRATED, true).apply()
+        return list
     }
 
     fun saveTemplates(templates: List<FilmTemplate>) {
@@ -107,6 +153,16 @@ class TemplateStore(context: Context) {
                     put("grain", t.grain.toDouble())
                     put("halation", t.halation.toDouble())
                     put("vignette", t.vignette.toDouble())
+                    put("exposureEv", t.exposureEv.toDouble())
+                    put("brightness", t.brightness.toDouble())
+                    put("contrast", t.contrast.toDouble())
+                    put("highlights", t.highlights.toDouble())
+                    put("shadows", t.shadows.toDouble())
+                    put("warmth", t.warmth.toDouble())
+                    put("bloom", t.bloom.toDouble())
+                    put("chromaAberration", t.chromaAberration.toDouble())
+                    put("grainSize", t.grainSize.toDouble())
+                    put("fade", t.fade.toDouble())
                 }
             )
         }
@@ -137,7 +193,17 @@ class TemplateStore(context: Context) {
             intensity = 1.0f,
             grain = 0.08f,
             halation = 0.15f,
-            vignette = 0.18f
+            vignette = 0.18f,
+            exposureEv = 0.0f,
+            brightness = 0.0f,
+            contrast = 1.0f,
+            highlights = 0.0f,
+            shadows = 0.0f,
+            warmth = 0.0f,
+            bloom = 0.0f,
+            chromaAberration = 0.0f,
+            grainSize = 1.0f,
+            fade = 0.0f
         )
     }
 
@@ -164,42 +230,196 @@ class TemplateStore(context: Context) {
 
     private fun defaultTemplates(): MutableList<FilmTemplate> = mutableListOf(
         FilmTemplate(
-            id = "preset_raw_clean",
-            name = "RAW Clean",
-            iconKey = PresetIcon.PRISM.key,
-            accentHex = "#E5E5EA",
-            lutFileName = null,
-            intensity = 1.0f,
-            grain = 0.0f,
-            halation = 0.0f,
-            vignette = 0.0f
-        ),
-        FilmTemplate(
-            id = "preset_35mm_grain",
-            name = "35mm Grain",
+            id = "preset_8mm_home_reel",
+            name = "8mm Home Reel",
             iconKey = PresetIcon.FILM.key,
             accentHex = "#FF9F0A",
             lutFileName = null,
             intensity = 1.0f,
-            grain = 0.18f,
-            halation = 0.22f,
-            vignette = 0.20f
+            grain = 0.30f,
+            halation = 0.28f,
+            vignette = 0.26f,
+            warmth = 0.18f,
+            bloom = 0.15f,
+            chromaAberration = 0.35f,
+            grainSize = 1.8f
         ),
         FilmTemplate(
-            id = "preset_noir_halo",
-            name = "Noir Halo",
-            iconKey = PresetIcon.MOON.key,
-            accentHex = "#5E5CE6",
+            id = "preset_instant_matte",
+            name = "Instant Matte",
+            iconKey = PresetIcon.PRISM.key,
+            accentHex = "#64D2FF",
             lutFileName = null,
             intensity = 1.0f,
-            grain = 0.26f,
-            halation = 0.38f,
-            vignette = 0.34f
+            grain = 0.14f,
+            halation = 0.10f,
+            vignette = 0.16f,
+            contrast = 0.88f,
+            shadows = 0.15f,
+            bloom = 0.20f,
+            fade = 0.45f
+        ),
+        FilmTemplate(
+            id = "preset_sunlit_400",
+            name = "Sunlit 400",
+            iconKey = PresetIcon.SUN.key,
+            accentHex = "#FFD60A",
+            lutFileName = null,
+            intensity = 1.0f,
+            grain = 0.16f,
+            halation = 0.22f,
+            vignette = 0.18f,
+            highlights = -0.20f,
+            bloom = 0.12f,
+            grainSize = 1.2f
+        ),
+        FilmTemplate(
+            id = "preset_tungsten_800",
+            name = "Tungsten 800",
+            iconKey = PresetIcon.MOON.key,
+            accentHex = "#BF5AF2",
+            lutFileName = null,
+            intensity = 1.0f,
+            grain = 0.20f,
+            halation = 0.30f,
+            vignette = 0.22f,
+            warmth = -0.22f,
+            bloom = 0.30f,
+            grainSize = 1.4f
+        ),
+
+        // ---- Six curated cinematic color-and-optics moods (procedural builtin: LUTs) ----
+        FilmTemplate(
+            id = "preset_jade_transit",
+            name = "Jade Transit",
+            iconKey = PresetIcon.FILM.key,
+            accentHex = "#2A9D8F",
+            lutFileName = "builtin:jade_transit",
+            intensity = 1.0f,
+            grain = 0.11f,
+            grainSize = 1.0f,
+            halation = 0.18f,
+            vignette = 0.22f,
+            contrast = 1.06f
+        ),
+        FilmTemplate(
+            id = "preset_neon_fluor",
+            name = "Neon Fluor",
+            iconKey = PresetIcon.MOON.key,
+            accentHex = "#AACC00",
+            lutFileName = "builtin:neon_fluor",
+            intensity = 1.0f,
+            grain = 0.16f,
+            grainSize = 1.3f,
+            halation = 0.48f,
+            bloom = 0.40f,
+            vignette = 0.28f,
+            contrast = 1.10f
+        ),
+        FilmTemplate(
+            id = "preset_cobalt_98",
+            name = "Cobalt 98",
+            iconKey = PresetIcon.SUN.key,
+            accentHex = "#2563EB",
+            lutFileName = "builtin:cobalt_98",
+            intensity = 1.0f,
+            grain = 0.14f,
+            grainSize = 1.4f,
+            halation = 0.0f,
+            chromaAberration = 0.15f,
+            vignette = 0.18f,
+            contrast = 1.12f
+        ),
+        FilmTemplate(
+            id = "preset_overpass_bleach",
+            name = "Overpass Bleach",
+            iconKey = PresetIcon.BW.key,
+            accentHex = "#D62828",
+            lutFileName = "builtin:overpass_bleach",
+            intensity = 1.0f,
+            grain = 0.18f,
+            grainSize = 1.5f,
+            halation = 0.0f,
+            fade = 0.30f,
+            bloom = 0.20f,
+            vignette = 0.22f,
+            contrast = 1.15f
+        ),
+        FilmTemplate(
+            id = "preset_rust_coast",
+            name = "Rust & Coast",
+            iconKey = PresetIcon.FLAME.key,
+            accentHex = "#E76F51",
+            lutFileName = "builtin:rust_coast",
+            intensity = 1.0f,
+            grain = 0.12f,
+            grainSize = 1.2f,
+            halation = 0.24f,
+            bloom = 0.28f,
+            fade = 0.25f,
+            chromaAberration = 0.20f,
+            warmth = 0.12f,
+            vignette = 0.0f
+        ),
+        FilmTemplate(
+            id = "preset_seaside_air",
+            name = "Seaside Air",
+            iconKey = PresetIcon.PRISM.key,
+            accentHex = "#38BDF8",
+            lutFileName = "builtin:seaside_air",
+            intensity = 1.0f,
+            grain = 0.08f,
+            grainSize = 0.9f,
+            halation = 0.0f,
+            bloom = 0.18f,
+            vignette = 0.10f,
+            exposureEv = 0.15f,
+            shadows = 0.18f
+        ),
+        FilmTemplate(
+            id = "preset_matinee_35",
+            name = "Matinee 35",
+            iconKey = PresetIcon.PRISM.key,
+            accentHex = "#C8A97E",
+            lutFileName = "builtin:matinee_35",
+            intensity = 1.0f,
+            grain = 0.13f,
+            grainSize = 1.15f,
+            halation = 0.20f,
+            bloom = 0.24f,
+            fade = 0.18f,
+            vignette = 0.20f,
+            contrast = 1.04f,
+            highlights = -0.15f,
+            shadows = -0.08f,
+            warmth = 0.06f
+        ),
+        FilmTemplate(
+            id = "preset_shoebox_94",
+            name = "Shoebox 94",
+            iconKey = PresetIcon.FILM.key,
+            accentHex = "#E09F5A",
+            lutFileName = "builtin:shoebox_94",
+            intensity = 1.0f,
+            grain = 0.17f,
+            grainSize = 1.35f,
+            halation = 0.18f,
+            bloom = 0.22f,
+            chromaAberration = 0.28f,
+            fade = 0.14f,
+            vignette = 0.28f,
+            contrast = 1.07f,
+            highlights = -0.18f,
+            shadows = 0.06f,
+            warmth = 0.14f
         )
     )
 
     companion object {
         private const val PREFS_NAME = "phoslit_templates"
         private const val KEY_TEMPLATES_JSON = "templates_json"
+        // v3: re-runs the one-time append so migrated installs receive Shoebox 94
+        // (still only appends missing default ids; user presets are never touched).
+        private const val KEY_BUILTIN_PACK_MIGRATED = "builtin_pack_migrated_v3"
     }
 }

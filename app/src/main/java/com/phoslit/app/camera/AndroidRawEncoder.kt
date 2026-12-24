@@ -32,6 +32,43 @@ class AndroidRawEncoder(
         writeSidecarAtomic(baseName, image, result, cameraId, look)
     }
 
+    /**
+     * Gallery-ready film print baked offscreen by the GPU. The frame arrives
+     * already upright (rotation applied before the shader), so no EXIF rotate
+     * tag is needed; capture time rides the MediaStore DATE_TAKEN column.
+     */
+    override fun saveFilmJpeg(baseName: String, jpegBytes: ByteArray, dateTakenMs: Long): Boolean {
+        val resolver = context.contentResolver
+        val fileName = "$baseName.jpg"
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DCIM}/phosLit")
+            put(MediaStore.MediaColumns.DATE_TAKEN, dateTakenMs)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("Failed to create MediaStore entry for $fileName")
+
+        return try {
+            resolver.openOutputStream(uri)?.use { stream ->
+                stream.write(jpegBytes)
+                stream.flush()
+            } ?: throw IOException("Failed to open output stream for $uri")
+            resolver.update(
+                uri,
+                ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+                null,
+                null
+            )
+            true
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
+    }
+
     private fun writeDngAtomic(
         baseName: String,
         image: Image,
@@ -108,6 +145,18 @@ class AndroidRawEncoder(
                             put("grain", look.grain.toDouble())
                             put("halation", look.halation.toDouble())
                             put("vignette", look.vignette.toDouble())
+                            // Non-destructive tone recipe (applied in-shader before the LUT).
+                            put("exposureEv", look.exposureEv.toDouble())
+                            put("brightness", look.brightness.toDouble())
+                            put("contrast", look.contrast.toDouble())
+                            put("highlights", look.highlights.toDouble())
+                            put("shadows", look.shadows.toDouble())
+                            put("warmth", look.warmth.toDouble())
+                            // Optional optical film-emulation layer (neutral = pure LUT path).
+                            put("bloom", look.bloom.toDouble())
+                            put("chromaAberration", look.chromaAberration.toDouble())
+                            put("grainSize", look.grainSize.toDouble())
+                            put("fade", look.fade.toDouble())
                         }
                     )
                 } else {

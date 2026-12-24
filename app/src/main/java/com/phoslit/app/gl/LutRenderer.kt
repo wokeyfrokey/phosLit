@@ -71,6 +71,16 @@ class LutRenderer(
     private var compositeHalationLoc = -1
     private var compositeVignetteLoc = -1
     private var compositeTimeLoc = -1
+    private var compositeExposureEvLoc = -1
+    private var compositeBrightnessLoc = -1
+    private var compositeContrastLoc = -1
+    private var compositeHighlightsLoc = -1
+    private var compositeShadowsLoc = -1
+    private var compositeWarmthLoc = -1
+    private var compositeBloomLoc = -1
+    private var compositeChromaLoc = -1
+    private var compositeGrainSizeLoc = -1
+    private var compositeFadeLoc = -1
 
     private var startTimeMs = SystemClock.uptimeMillis()
 
@@ -88,6 +98,10 @@ class LutRenderer(
         GLES30.glClearColor(0f, 0f, 0f, 1f)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
+
+        // Context loss / re-entry safety: drop any previous GL objects before rebuilding,
+        // otherwise recreating programs, the quad buffers, and textures would leak them.
+        releaseGlObjects()
 
         setupQuadVao()
         setupPrograms()
@@ -129,11 +143,13 @@ class LutRenderer(
         }
 
         val look = activeLook.get()
-        val runHalationPasses = look.halation > 0.001f && fboA != 0 && fboB != 0
+        // One shared 1/4-res ping-pong blur serves both halation (red-orange) and bloom
+        // (neutral diffusion): zero extra FBOs, zero extra passes, skipped when both are off.
+        val runGlowPasses = (look.halation > 0.001f || look.bloom > 0.001f) && fboA != 0 && fboB != 0
 
         GLES30.glBindVertexArray(vaoId)
 
-        if (runHalationPasses) {
+        if (runGlowPasses) {
             // Pass 1: 1/4-res highlight threshold -> fboA
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboA)
             GLES30.glViewport(0, 0, fboWidth, fboHeight)
@@ -185,10 +201,20 @@ class LutRenderer(
         val elapsedSec = ((SystemClock.uptimeMillis() - startTimeMs) % 60_000L) / 1000.0f
         GLES30.glUniform1f(compositeLutSizeLoc, currentLutSize)
         GLES30.glUniform1f(compositeIntensityLoc, look.intensity.coerceIn(0f, 1f))
-        GLES30.glUniform1f(compositeGrainLoc, look.grain.coerceIn(0f, 1f))
+        GLES30.glUniform1f(compositeGrainLoc, look.grain.coerceIn(0f, 0.4f))
         GLES30.glUniform1f(compositeHalationLoc, look.halation.coerceIn(0f, 1f))
         GLES30.glUniform1f(compositeVignetteLoc, look.vignette.coerceIn(0f, 1f))
         GLES30.glUniform1f(compositeTimeLoc, elapsedSec)
+        GLES30.glUniform1f(compositeExposureEvLoc, look.exposureEv.coerceIn(-2f, 2f))
+        GLES30.glUniform1f(compositeBrightnessLoc, look.brightness.coerceIn(-0.5f, 0.5f))
+        GLES30.glUniform1f(compositeContrastLoc, look.contrast.coerceIn(0.5f, 1.5f))
+        GLES30.glUniform1f(compositeHighlightsLoc, look.highlights.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(compositeShadowsLoc, look.shadows.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(compositeWarmthLoc, look.warmth.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(compositeBloomLoc, look.bloom.coerceIn(0f, 1f))
+        GLES30.glUniform1f(compositeChromaLoc, look.chromaAberration.coerceIn(0f, 1f))
+        GLES30.glUniform1f(compositeGrainSizeLoc, look.grainSize.coerceIn(0.5f, 2.5f))
+        GLES30.glUniform1f(compositeFadeLoc, look.fade.coerceIn(0f, 1f))
 
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
         GLES30.glBindVertexArray(0)
@@ -263,6 +289,16 @@ class LutRenderer(
         compositeHalationLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalation")
         compositeVignetteLoc = GLES30.glGetUniformLocation(compositeProgram, "uVignette")
         compositeTimeLoc = GLES30.glGetUniformLocation(compositeProgram, "uTime")
+        compositeExposureEvLoc = GLES30.glGetUniformLocation(compositeProgram, "uExposureEv")
+        compositeBrightnessLoc = GLES30.glGetUniformLocation(compositeProgram, "uBrightness")
+        compositeContrastLoc = GLES30.glGetUniformLocation(compositeProgram, "uContrast")
+        compositeHighlightsLoc = GLES30.glGetUniformLocation(compositeProgram, "uHighlights")
+        compositeShadowsLoc = GLES30.glGetUniformLocation(compositeProgram, "uShadows")
+        compositeWarmthLoc = GLES30.glGetUniformLocation(compositeProgram, "uWarmth")
+        compositeBloomLoc = GLES30.glGetUniformLocation(compositeProgram, "uBloom")
+        compositeChromaLoc = GLES30.glGetUniformLocation(compositeProgram, "uChromaAberration")
+        compositeGrainSizeLoc = GLES30.glGetUniformLocation(compositeProgram, "uGrainSize")
+        compositeFadeLoc = GLES30.glGetUniformLocation(compositeProgram, "uFade")
     }
 
     private fun setupCameraTexture() {
@@ -396,6 +432,39 @@ class LutRenderer(
         texB = 0
     }
 
+    /** Deletes every GL object this renderer owns (safe to call when nothing is created yet). */
+    private fun releaseGlObjects() {
+        if (thresholdProgram != 0) {
+            GLES30.glDeleteProgram(thresholdProgram)
+            thresholdProgram = 0
+        }
+        if (blurProgram != 0) {
+            GLES30.glDeleteProgram(blurProgram)
+            blurProgram = 0
+        }
+        if (compositeProgram != 0) {
+            GLES30.glDeleteProgram(compositeProgram)
+            compositeProgram = 0
+        }
+        if (vaoId != 0) {
+            GLES30.glDeleteVertexArrays(1, intArrayOf(vaoId), 0)
+            vaoId = 0
+        }
+        if (vboId != 0) {
+            GLES30.glDeleteBuffers(1, intArrayOf(vboId), 0)
+            vboId = 0
+        }
+        if (cameraTexId != 0) {
+            GLES30.glDeleteTextures(1, intArrayOf(cameraTexId), 0)
+            cameraTexId = 0
+        }
+        if (lutTexId != 0) {
+            GLES30.glDeleteTextures(1, intArrayOf(lutTexId), 0)
+            lutTexId = 0
+        }
+        deleteQuarterResFbos()
+    }
+
     private fun compileShader(type: Int, source: String): Int {
         val shader = GLES30.glCreateShader(type)
         GLES30.glShaderSource(shader, source)
@@ -432,7 +501,10 @@ class LutRenderer(
     companion object {
         private const val TAG = "LutRenderer"
 
-        private const val CAMERA_VERTEX_SHADER = """#version 300 es
+        // The OffscreenFilmBaker compiles these EXACT sources (only swapping the
+        // samplerExternalOES camera texture for a plain sampler2D) so the baked
+        // film .jpg stays pixel-mathematically 1:1 with the live viewfinder.
+        internal const val CAMERA_VERTEX_SHADER = """#version 300 es
 layout(location = 0) in vec2 aPosition;
 layout(location = 1) in vec2 aTexCoord;
 
@@ -448,7 +520,7 @@ void main() {
 }
 """
 
-        private const val BLUR_VERTEX_SHADER = """#version 300 es
+        internal const val BLUR_VERTEX_SHADER = """#version 300 es
 layout(location = 0) in vec2 aPosition;
 layout(location = 1) in vec2 aTexCoord;
 
@@ -460,7 +532,7 @@ void main() {
 }
 """
 
-        private const val THRESHOLD_FRAGMENT_SHADER = """#version 300 es
+        internal const val THRESHOLD_FRAGMENT_SHADER = """#version 300 es
 #extension GL_OES_EGL_image_external_essl3 : require
 precision mediump float;
 
@@ -470,14 +542,16 @@ uniform samplerExternalOES uCameraTex;
 out vec4 fragColor;
 
 void main() {
+    // Neutral highlight energy (no tint baked in): Pass 4 tints this buffer
+    // red-orange for halation or leaves it neutral-white for bloom.
     vec3 rgb = texture(uCameraTex, vCameraUv).rgb;
     float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
-    vec3 halo = smoothstep(0.75, 1.0, luma) * vec3(1.0, 0.24, 0.04);
-    fragColor = vec4(halo, 1.0);
+    vec3 glow = smoothstep(0.72, 1.0, luma) * rgb;
+    fragColor = vec4(glow, 1.0);
 }
 """
 
-        private const val BLUR_FRAGMENT_SHADER = """#version 300 es
+        internal const val BLUR_FRAGMENT_SHADER = """#version 300 es
 precision mediump float;
 
 in highp vec2 vScreenUv;
@@ -496,7 +570,7 @@ void main() {
 }
 """
 
-        private const val COMPOSITE_FRAGMENT_SHADER = """#version 300 es
+        internal const val COMPOSITE_FRAGMENT_SHADER = """#version 300 es
 #extension GL_OES_EGL_image_external_essl3 : require
 precision mediump float;
 
@@ -514,6 +588,22 @@ uniform float uHalation;
 uniform float uVignette;
 uniform highp float uTime;
 
+// RAW tone controls (Lightroom-style Basic panel) applied BEFORE halation + LUT,
+// so they never fight the LUT's baked contrast curve.
+uniform float uExposureEv;
+uniform float uBrightness;
+uniform float uContrast;
+uniform float uHighlights;
+uniform float uShadows;
+uniform float uWarmth;
+
+// Optional optical film-emulation layer. All-neutral (0 / 1) = pure .cube path:
+// every optical branch below is skipped at runtime.
+uniform float uBloom;
+uniform float uChromaAberration;
+uniform float uGrainSize;
+uniform float uFade;
+
 out vec4 fragColor;
 
 highp float hash12(highp vec2 p) {
@@ -523,22 +613,58 @@ highp float hash12(highp vec2 p) {
 }
 
 void main() {
-    vec3 baseColor = texture(uCameraTex, vCameraUv).rgb;
-
-    if (uHalation > 0.001) {
-        vec3 halationGlow = texture(uHalationTex, vScreenUv).rgb;
-        baseColor = clamp(baseColor + halationGlow * (uHalation * 1.15), 0.0, 1.0);
+    // --- 1) Lens input: edge-weighted radial chromatic aberration (R/B split, sharp center).
+    vec3 baseColor;
+    if (uChromaAberration > 0.001) {
+        vec2 d = vScreenUv - 0.5;
+        vec2 caOff = d * dot(d, d) * uChromaAberration * 0.018;
+        baseColor.r = texture(uCameraTex, vCameraUv + caOff).r;
+        baseColor.g = texture(uCameraTex, vCameraUv).g;
+        baseColor.b = texture(uCameraTex, vCameraUv - caOff).b;
+    } else {
+        baseColor = texture(uCameraTex, vCameraUv).rgb;
     }
 
+    // --- 2) Basic tone: Exposure -> Brightness -> Warmth -> Contrast -> Highlights/Shadows
+    baseColor *= exp2(uExposureEv);
+    baseColor += uBrightness;
+    baseColor.r *= (1.0 + uWarmth * 0.15);
+    baseColor.b *= (1.0 - uWarmth * 0.15);
+    baseColor = (baseColor - 0.5) * uContrast + 0.5;
+    float toneLuma = dot(clamp(baseColor, 0.0, 1.0), vec3(0.2126, 0.7152, 0.0722));
+    float hiMask = smoothstep(0.5, 1.0, toneLuma);
+    float shMask = 1.0 - smoothstep(0.0, 0.5, toneLuma);
+    baseColor += baseColor * (uHighlights * 0.35 * hiMask + uShadows * 0.45 * shMask);
+    baseColor = clamp(baseColor, 0.0, 1.0);
+
+    // --- 3) Optical glow from the shared 1/4-res blurred highlight buffer:
+    //        halation = red-orange scatter, bloom = neutral Pro-Mist diffusion.
+    if (uHalation > 0.001 || uBloom > 0.001) {
+        vec3 glow = texture(uHalationTex, vScreenUv).rgb;
+        baseColor += glow * vec3(1.0, 0.24, 0.04) * (uHalation * 1.15);
+        baseColor += glow * (uBloom * 0.45);
+        baseColor = clamp(baseColor, 0.0, 1.0);
+    }
+
+    // --- 4) Color science: 3D LUT lookup mixed by intensity.
     highp float scale = (uLutSize - 1.0) / uLutSize;
     highp float offset = 0.5 / uLutSize;
     highp vec3 lutCoord = clamp(baseColor, 0.0, 1.0) * scale + offset;
     vec3 graded = texture(uLutTex, lutCoord).rgb;
     vec3 color = mix(baseColor, graded, uIntensity);
 
+    // --- 5) Emulsion finish: luminance-weighted organic grain (midtone bell curve,
+    //        cell size driven by grainSize) -> matte fade -> vignette.
     if (uGrain > 0.001) {
-        highp float n = hash12(vScreenUv * vec2(1080.0, 1440.0) + fract(uTime) * 257.0) - 0.5;
-        color += vec3(n * uGrain * 0.28);
+        highp vec2 grainCell = floor(vScreenUv * (900.0 / uGrainSize));
+        highp float n = hash12(grainCell + fract(uTime) * 257.0) - 0.5;
+        float grainLuma = dot(clamp(color, 0.0, 1.0), vec3(0.2126, 0.7152, 0.0722));
+        float grainWeight = 0.25 + 3.0 * grainLuma * (1.0 - grainLuma);
+        color += vec3(n * uGrain * grainWeight * 0.42);
+    }
+
+    if (uFade > 0.001) {
+        color = color * (1.0 - uFade * 0.14) + (uFade * 0.10);
     }
 
     if (uVignette > 0.001) {

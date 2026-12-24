@@ -144,8 +144,8 @@
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:background="@color/phos_black"
-        android:paddingTop="10dp"
-        android:paddingBottom="16dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="14dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent">
@@ -157,6 +157,83 @@
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:visibility="visible">
+
+            <!-- Hardware Exposure Row: drives the physical sensor (EV comp + manual ISO/shutter lock) -->
+            <LinearLayout
+                android:id="@+id/hardwareExposureRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="16dp"
+                android:layout_marginBottom="6dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btnEvDown"
+                    android:layout_width="34dp"
+                    android:layout_height="30dp"
+                    android:background="@drawable/bg_pill_translucent"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:fontFamily="monospace"
+                    android:gravity="center"
+                    android:text="EV−"
+                    android:textColor="@color/phos_text_primary"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnEvValue"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:layout_marginHorizontal="6dp"
+                    android:background="@drawable/bg_pill_translucent"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:fontFamily="monospace"
+                    android:gravity="center"
+                    android:minWidth="72dp"
+                    android:paddingHorizontal="8dp"
+                    android:text="EV +0.0"
+                    android:textColor="@color/phos_text_primary"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnEvUp"
+                    android:layout_width="34dp"
+                    android:layout_height="30dp"
+                    android:background="@drawable/bg_pill_translucent"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:fontFamily="monospace"
+                    android:gravity="center"
+                    android:text="EV+"
+                    android:textColor="@color/phos_text_primary"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
+
+                <View
+                    android:layout_width="0dp"
+                    android:layout_height="1dp"
+                    android:layout_weight="1" />
+
+                <TextView
+                    android:id="@+id/btnManualLock"
+                    android:layout_width="wrap_content"
+                    android:layout_height="30dp"
+                    android:background="@drawable/bg_pill_translucent"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:fontFamily="monospace"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="AUTO"
+                    android:textColor="@color/phos_text_secondary"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
+
+            </LinearLayout>
 
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/rvPresets"
@@ -223,7 +300,7 @@
 
         </LinearLayout>
 
-        <!-- Inline Translucent Preset & LUT Editor Group (Swaps in Place Without Dimming Viewfinder) -->
+        <!-- Inline Translucent Preset & LUT Editor Group (Swaps In Place Without Dimming Viewfinder) -->
         <LinearLayout
             android:id="@+id/editorSheet"
             android:layout_width="match_parent"
@@ -232,11 +309,11 @@
             android:background="@drawable/bg_editor_sheet"
             android:orientation="vertical"
             android:paddingHorizontal="14dp"
-            android:paddingTop="12dp"
-            android:paddingBottom="10dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="8dp"
             android:visibility="gone">
 
-            <!-- Row 1: Icon Picker, Preset Name, Save, Close -->
+            <!-- Row 1: Icon Picker, Preset Name, Duplicate, Delete, Save, Close -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -245,21 +322,21 @@
 
                 <TextView
                     android:id="@+id/btnEditorIcon"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
                     android:background="@drawable/bg_preset_card_active"
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center"
                     android:text="🎞"
                     android:textColor="@color/phos_text_primary"
-                    android:textSize="20sp" />
+                    android:textSize="18sp" />
 
                 <EditText
                     android:id="@+id/etPresetName"
                     android:layout_width="0dp"
-                    android:layout_height="40dp"
-                    android:layout_marginHorizontal="10dp"
+                    android:layout_height="36dp"
+                    android:layout_marginHorizontal="8dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_preset_card"
                     android:hint="Preset name"
@@ -273,9 +350,38 @@
                     android:textStyle="bold" />
 
                 <TextView
+                    android:id="@+id/btnEditorDuplicate"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:layout_marginEnd="4dp"
+                    android:background="@drawable/bg_pill_translucent"
+                    android:clickable="true"
+                    android:contentDescription="Duplicate preset"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="⧉"
+                    android:textColor="@color/phos_text_secondary"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnEditorDelete"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:layout_marginEnd="4dp"
+                    android:background="@drawable/bg_pill_translucent"
+                    android:clickable="true"
+                    android:contentDescription="Delete preset"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="🗑"
+                    android:textColor="@color/phos_text_secondary"
+                    android:textSize="13sp" />
+
+                <TextView
                     android:id="@+id/btnEditorSave"
                     android:layout_width="wrap_content"
-                    android:layout_height="36dp"
+                    android:layout_height="32dp"
                     android:layout_marginEnd="6dp"
                     android:background="@drawable/bg_pill_active"
                     android:clickable="true"
@@ -290,230 +396,815 @@
 
                 <TextView
                     android:id="@+id/btnEditorClose"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
                     android:background="@drawable/bg_pill_translucent"
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center"
                     android:text="✕"
                     android:textColor="@color/phos_text_secondary"
-                    android:textSize="14sp"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
 
             </LinearLayout>
 
-            <!-- Row 2: Active LUT Label + Import .cube Button -->
+            <!-- Row 2: Compact Category Tabs (TONE | FILM / LUT) -->
             <LinearLayout
+                android:id="@+id/editorTabRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <TextView
-                    android:id="@+id/tvEditorLutName"
+                    android:id="@+id/tabTone"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="28dp"
+                    android:layout_marginEnd="4dp"
                     android:layout_weight="1"
-                    android:ellipsize="middle"
+                    android:background="@drawable/bg_pill_active"
+                    android:clickable="true"
+                    android:focusable="true"
                     android:fontFamily="monospace"
-                    android:maxLines="1"
-                    android:text="LUT: Identity (None)"
-                    android:textColor="@color/phos_text_secondary"
-                    android:textSize="11sp" />
+                    android:gravity="center"
+                    android:text="TONE"
+                    android:textColor="@color/phos_accent_amber"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
 
                 <TextView
-                    android:id="@+id/btnEditorImportLut"
-                    android:layout_width="wrap_content"
-                    android:layout_height="30dp"
+                    android:id="@+id/tabFilm"
+                    android:layout_width="0dp"
+                    android:layout_height="28dp"
+                    android:layout_marginHorizontal="4dp"
+                    android:layout_weight="1"
                     android:background="@drawable/bg_pill_translucent"
                     android:clickable="true"
                     android:focusable="true"
                     android:fontFamily="monospace"
                     android:gravity="center"
-                    android:paddingHorizontal="12dp"
-                    android:text="Import .cube"
-                    android:textColor="@color/phos_text_primary"
+                    android:text="LUT"
+                    android:textColor="@color/phos_text_secondary"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tabOptics"
+                    android:layout_width="0dp"
+                    android:layout_height="28dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_pill_translucent"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:fontFamily="monospace"
+                    android:gravity="center"
+                    android:text="OPTICS"
+                    android:textColor="@color/phos_text_secondary"
                     android:textSize="11sp"
                     android:textStyle="bold" />
 
             </LinearLayout>
 
-            <!-- Slider 1: LUT Intensity -->
+            <!-- ============ TONE TAB: non-destructive RAW look controls (shader, pre-LUT) ============ -->
             <LinearLayout
+                android:id="@+id/toneTabGroup"
                 android:layout_width="match_parent"
-                android:layout_height="34dp"
-                android:layout_marginTop="6dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
 
-                <TextView
-                    android:layout_width="46dp"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:text="LUT"
-                    android:textColor="@color/phos_text_secondary"
-                    android:textSize="10sp"
-                    android:textStyle="bold" />
+                <!-- Exposure EV -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="30dp"
+                    android:layout_marginTop="4dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-                <com.google.android.material.slider.Slider
-                    android:id="@+id/sliderIntensity"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:stepSize="1"
-                    android:value="100"
-                    android:valueFrom="0"
-                    android:valueTo="100"
-                    app:labelBehavior="gone"
-                    app:thumbColor="@color/phos_accent_amber"
-                    app:thumbRadius="7dp"
-                    app:trackColorActive="@color/phos_accent_amber"
-                    app:trackColorInactive="@color/phos_card_border"
-                    app:trackHeight="3dp" />
+                    <TextView
+                        android:id="@+id/labelExposure"
+                        android:layout_width="52dp"
+                        android:layout_height="match_parent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text="EXP"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/tvIntensityValue"
-                    android:layout_width="32dp"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:gravity="end"
-                    android:text="100"
-                    android:textColor="@color/phos_text_primary"
-                    android:textSize="10sp" />
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderExposure"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:stepSize="1"
+                        android:value="0"
+                        android:valueFrom="-20"
+                        android:valueTo="20"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/phos_accent_amber"
+                        app:thumbRadius="7dp"
+                        app:trackColorActive="@color/phos_accent_amber"
+                        app:trackColorInactive="@color/phos_card_border"
+                        app:trackHeight="3dp" />
+
+                    <TextView
+                        android:id="@+id/tvExposureValue"
+                        android:layout_width="46dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="+0.0EV"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="9sp" />
+
+                </LinearLayout>
+
+                <!-- Brightness -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="30dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/labelBrightness"
+                        android:layout_width="52dp"
+                        android:layout_height="match_parent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text="BRGT"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderBrightness"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:stepSize="1"
+                        android:value="0"
+                        android:valueFrom="-50"
+                        android:valueTo="50"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/phos_accent_amber"
+                        app:thumbRadius="7dp"
+                        app:trackColorActive="@color/phos_accent_amber"
+                        app:trackColorInactive="@color/phos_card_border"
+                        app:trackHeight="3dp" />
+
+                    <TextView
+                        android:id="@+id/tvBrightnessValue"
+                        android:layout_width="46dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="+0"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="9sp" />
+
+                </LinearLayout>
+
+                <!-- Contrast -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="30dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/labelContrast"
+                        android:layout_width="52dp"
+                        android:layout_height="match_parent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text="CNTR"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderContrast"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:stepSize="1"
+                        android:value="100"
+                        android:valueFrom="50"
+                        android:valueTo="150"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/phos_accent_amber"
+                        app:thumbRadius="7dp"
+                        app:trackColorActive="@color/phos_accent_amber"
+                        app:trackColorInactive="@color/phos_card_border"
+                        app:trackHeight="3dp" />
+
+                    <TextView
+                        android:id="@+id/tvContrastValue"
+                        android:layout_width="46dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="100"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="9sp" />
+
+                </LinearLayout>
+
+                <!-- Highlights -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="30dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/labelHighlights"
+                        android:layout_width="52dp"
+                        android:layout_height="match_parent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text="HGHT"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderHighlights"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:stepSize="1"
+                        android:value="0"
+                        android:valueFrom="-100"
+                        android:valueTo="100"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/phos_accent_amber"
+                        app:thumbRadius="7dp"
+                        app:trackColorActive="@color/phos_accent_amber"
+                        app:trackColorInactive="@color/phos_card_border"
+                        app:trackHeight="3dp" />
+
+                    <TextView
+                        android:id="@+id/tvHighlightsValue"
+                        android:layout_width="46dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="+0"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="9sp" />
+
+                </LinearLayout>
+
+                <!-- Shadows -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="30dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/labelShadows"
+                        android:layout_width="52dp"
+                        android:layout_height="match_parent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text="SHDW"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderShadows"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:stepSize="1"
+                        android:value="0"
+                        android:valueFrom="-100"
+                        android:valueTo="100"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/phos_accent_amber"
+                        app:thumbRadius="7dp"
+                        app:trackColorActive="@color/phos_accent_amber"
+                        app:trackColorInactive="@color/phos_card_border"
+                        app:trackHeight="3dp" />
+
+                    <TextView
+                        android:id="@+id/tvShadowsValue"
+                        android:layout_width="46dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="+0"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="9sp" />
+
+                </LinearLayout>
+
+                <!-- Warmth -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="30dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/labelWarmth"
+                        android:layout_width="52dp"
+                        android:layout_height="match_parent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text="WARM"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderWarmth"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:stepSize="1"
+                        android:value="0"
+                        android:valueFrom="-100"
+                        android:valueTo="100"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/phos_accent_amber"
+                        app:thumbRadius="7dp"
+                        app:trackColorActive="@color/phos_accent_amber"
+                        app:trackColorInactive="@color/phos_card_border"
+                        app:trackHeight="3dp" />
+
+                    <TextView
+                        android:id="@+id/tvWarmthValue"
+                        android:layout_width="46dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="+0"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="9sp" />
+
+                </LinearLayout>
 
             </LinearLayout>
 
-            <!-- Slider 2: Monochrome Film Grain -->
+            <!-- ============ FILM / LUT TAB ============ -->
             <LinearLayout
+                android:id="@+id/filmTabGroup"
                 android:layout_width="match_parent"
-                android:layout_height="34dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
 
-                <TextView
-                    android:layout_width="46dp"
+                <!-- Active LUT Label + Import .cube Button -->
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:text="GRAIN"
-                    android:textColor="@color/phos_text_secondary"
-                    android:textSize="10sp"
-                    android:textStyle="bold" />
+                    android:layout_marginTop="6dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-                <com.google.android.material.slider.Slider
-                    android:id="@+id/sliderGrain"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:stepSize="1"
-                    android:value="8"
-                    android:valueFrom="0"
-                    android:valueTo="100"
-                    app:labelBehavior="gone"
-                    app:thumbColor="@color/phos_accent_amber"
-                    app:thumbRadius="7dp"
-                    app:trackColorActive="@color/phos_accent_amber"
-                    app:trackColorInactive="@color/phos_card_border"
-                    app:trackHeight="3dp" />
+                    <TextView
+                        android:id="@+id/tvEditorLutName"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:ellipsize="middle"
+                        android:fontFamily="monospace"
+                        android:maxLines="1"
+                        android:text="LUT: Identity (None)"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="11sp" />
 
-                <TextView
-                    android:id="@+id/tvGrainValue"
-                    android:layout_width="32dp"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:gravity="end"
-                    android:text="8"
-                    android:textColor="@color/phos_text_primary"
-                    android:textSize="10sp" />
+                    <TextView
+                        android:id="@+id/btnEditorImportLut"
+                        android:layout_width="wrap_content"
+                        android:layout_height="30dp"
+                        android:background="@drawable/bg_pill_translucent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center"
+                        android:paddingHorizontal="12dp"
+                        android:text="Import .cube"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                </LinearLayout>
+
+                <!-- Slider: LUT Intensity -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="30dp"
+                    android:layout_marginTop="4dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/labelIntensity"
+                        android:layout_width="52dp"
+                        android:layout_height="match_parent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text="LUT"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderIntensity"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:stepSize="1"
+                        android:value="100"
+                        android:valueFrom="0"
+                        android:valueTo="100"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/phos_accent_amber"
+                        app:thumbRadius="7dp"
+                        app:trackColorActive="@color/phos_accent_amber"
+                        app:trackColorInactive="@color/phos_card_border"
+                        app:trackHeight="3dp" />
+
+                    <TextView
+                        android:id="@+id/tvIntensityValue"
+                        android:layout_width="46dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="100%"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="9sp" />
+
+                </LinearLayout>
+
+                <!-- Slider: Film Grain (0..40 => 0.0..0.4) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="30dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/labelGrain"
+                        android:layout_width="52dp"
+                        android:layout_height="match_parent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text="GRAIN"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderGrain"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:stepSize="1"
+                        android:value="8"
+                        android:valueFrom="0"
+                        android:valueTo="40"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/phos_accent_amber"
+                        app:thumbRadius="7dp"
+                        app:trackColorActive="@color/phos_accent_amber"
+                        app:trackColorInactive="@color/phos_card_border"
+                        app:trackHeight="3dp" />
+
+                    <TextView
+                        android:id="@+id/tvGrainValue"
+                        android:layout_width="46dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="8"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="9sp" />
+
+                </LinearLayout>
+
+                <!-- Slider: Halation -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="30dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/labelHalation"
+                        android:layout_width="52dp"
+                        android:layout_height="match_parent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text="HALO"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderHalation"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:stepSize="1"
+                        android:value="15"
+                        android:valueFrom="0"
+                        android:valueTo="100"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/phos_accent_amber"
+                        app:thumbRadius="7dp"
+                        app:trackColorActive="@color/phos_accent_amber"
+                        app:trackColorInactive="@color/phos_card_border"
+                        app:trackHeight="3dp" />
+
+                    <TextView
+                        android:id="@+id/tvHalationValue"
+                        android:layout_width="46dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="15"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="9sp" />
+
+                </LinearLayout>
+
+                <!-- Slider: Radial Vignette -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="30dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/labelVignette"
+                        android:layout_width="52dp"
+                        android:layout_height="match_parent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text="VIGN"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderVignette"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:stepSize="1"
+                        android:value="18"
+                        android:valueFrom="0"
+                        android:valueTo="100"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/phos_accent_amber"
+                        app:thumbRadius="7dp"
+                        app:trackColorActive="@color/phos_accent_amber"
+                        app:trackColorInactive="@color/phos_card_border"
+                        app:trackHeight="3dp" />
+
+                    <TextView
+                        android:id="@+id/tvVignetteValue"
+                        android:layout_width="46dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="18"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="9sp" />
+
+                </LinearLayout>
 
             </LinearLayout>
 
-            <!-- Slider 3: Halation -->
+            <!-- ============ OPTICS TAB: optional film-emulation layer (neutral = untouched LUT path) ============ -->
             <LinearLayout
+                android:id="@+id/opticsTabGroup"
                 android:layout_width="match_parent"
-                android:layout_height="34dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
 
-                <TextView
-                    android:layout_width="46dp"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:text="HALO"
-                    android:textColor="@color/phos_text_secondary"
-                    android:textSize="10sp"
-                    android:textStyle="bold" />
+                <!-- Bloom -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="30dp"
+                    android:layout_marginTop="4dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-                <com.google.android.material.slider.Slider
-                    android:id="@+id/sliderHalation"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:stepSize="1"
-                    android:value="15"
-                    android:valueFrom="0"
-                    android:valueTo="100"
-                    app:labelBehavior="gone"
-                    app:thumbColor="@color/phos_accent_amber"
-                    app:thumbRadius="7dp"
-                    app:trackColorActive="@color/phos_accent_amber"
-                    app:trackColorInactive="@color/phos_card_border"
-                    app:trackHeight="3dp" />
+                    <TextView
+                        android:id="@+id/labelBloom"
+                        android:layout_width="52dp"
+                        android:layout_height="match_parent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text="BLOOM"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/tvHalationValue"
-                    android:layout_width="32dp"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:gravity="end"
-                    android:text="15"
-                    android:textColor="@color/phos_text_primary"
-                    android:textSize="10sp" />
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderBloom"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:stepSize="1"
+                        android:value="0"
+                        android:valueFrom="0"
+                        android:valueTo="100"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/phos_accent_amber"
+                        app:thumbRadius="7dp"
+                        app:trackColorActive="@color/phos_accent_amber"
+                        app:trackColorInactive="@color/phos_card_border"
+                        app:trackHeight="3dp" />
 
-            </LinearLayout>
+                    <TextView
+                        android:id="@+id/tvBloomValue"
+                        android:layout_width="46dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="0"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="9sp" />
 
-            <!-- Slider 4: Radial Vignette -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="34dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                </LinearLayout>
 
-                <TextView
-                    android:layout_width="46dp"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:text="VIGN"
-                    android:textColor="@color/phos_text_secondary"
-                    android:textSize="10sp"
-                    android:textStyle="bold" />
+                <!-- Chromatic Aberration -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="30dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-                <com.google.android.material.slider.Slider
-                    android:id="@+id/sliderVignette"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:stepSize="1"
-                    android:value="18"
-                    android:valueFrom="0"
-                    android:valueTo="100"
-                    app:labelBehavior="gone"
-                    app:thumbColor="@color/phos_accent_amber"
-                    app:thumbRadius="7dp"
-                    app:trackColorActive="@color/phos_accent_amber"
-                    app:trackColorInactive="@color/phos_card_border"
-                    app:trackHeight="3dp" />
+                    <TextView
+                        android:id="@+id/labelChroma"
+                        android:layout_width="52dp"
+                        android:layout_height="match_parent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text="CHROMA"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/tvVignetteValue"
-                    android:layout_width="32dp"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:gravity="end"
-                    android:text="18"
-                    android:textColor="@color/phos_text_primary"
-                    android:textSize="10sp" />
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderChroma"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:stepSize="1"
+                        android:value="0"
+                        android:valueFrom="0"
+                        android:valueTo="100"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/phos_accent_amber"
+                        app:thumbRadius="7dp"
+                        app:trackColorActive="@color/phos_accent_amber"
+                        app:trackColorInactive="@color/phos_card_border"
+                        app:trackHeight="3dp" />
+
+                    <TextView
+                        android:id="@+id/tvChromaValue"
+                        android:layout_width="46dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="0"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="9sp" />
+
+                </LinearLayout>
+
+                <!-- Grain Size -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="30dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/labelGrainSize"
+                        android:layout_width="52dp"
+                        android:layout_height="match_parent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text="GR SZ"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderGrainSize"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:stepSize="1"
+                        android:value="100"
+                        android:valueFrom="50"
+                        android:valueTo="250"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/phos_accent_amber"
+                        app:thumbRadius="7dp"
+                        app:trackColorActive="@color/phos_accent_amber"
+                        app:trackColorInactive="@color/phos_card_border"
+                        app:trackHeight="3dp" />
+
+                    <TextView
+                        android:id="@+id/tvGrainSizeValue"
+                        android:layout_width="46dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="1.0x"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="9sp" />
+
+                </LinearLayout>
+
+                <!-- Matte Fade -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="30dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/labelFade"
+                        android:layout_width="52dp"
+                        android:layout_height="match_parent"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center_vertical"
+                        android:text="FADE"
+                        android:textColor="@color/phos_text_secondary"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.slider.Slider
+                        android:id="@+id/sliderFade"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:stepSize="1"
+                        android:value="0"
+                        android:valueFrom="0"
+                        android:valueTo="100"
+                        app:labelBehavior="gone"
+                        app:thumbColor="@color/phos_accent_amber"
+                        app:thumbRadius="7dp"
+                        app:trackColorActive="@color/phos_accent_amber"
+                        app:trackColorInactive="@color/phos_card_border"
+                        app:trackHeight="3dp" />
+
+                    <TextView
+                        android:id="@+id/tvFadeValue"
+                        android:layout_width="46dp"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="end"
+                        android:text="0"
+                        android:textColor="@color/phos_text_primary"
+                        android:textSize="9sp" />
+
+                </LinearLayout>
 
             </LinearLayout>
 

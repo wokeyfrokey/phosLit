@@ -15,7 +15,21 @@ local.properties
 # Signing & Secrets
 *.jks
 *.keystore
+*.p12
+*.env
+.env
+.env.*
+*base64*.txt
+keystore_base64.txt
 
 # CI build artifacts
+*.apk
+*.aab
 phosLit-latest.apk
 version.json
+
+# Local signing tool binaries (keep source .cs, ignore built exe)
+tools/*.exe
+
+# Editor / agent metadata
+.serena/

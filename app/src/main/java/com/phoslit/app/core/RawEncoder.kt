@@ -17,4 +17,10 @@ interface RawEncoder {
         cameraId: String,
         look: LookParams?
     )
+
+    /**
+     * Saves an already-baked film JPEG (from OffscreenFilmBaker) as
+     * `<baseName>.jpg` into DCIM/phosLit atomically. Returns true on success.
+     */
+    fun saveFilmJpeg(baseName: String, jpegBytes: ByteArray, dateTakenMs: Long): Boolean
 }
