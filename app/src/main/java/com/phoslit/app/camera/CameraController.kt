@@ -928,11 +928,9 @@ class CameraController(
         val dispatch: Pair<PendingStill, ByteArray>? = synchronized(correlationLock) {
             val still = pendingStills.remove(timestamp)
             if (still == null) {
-                // JPEG beat the capture result (rare): stash briefly, trimmed by size.
-                stashedJpegs.put(timestamp, bytes)?.let { /* evicted entry drops naturally */ }
-                while (stashedJpegs.size > MAX_STASHED_JPEGS) {
-                    stashedJpegs.remove(stashedJpegs.entries.first().key)
-                }
+                // JPEG beat the capture result (rare): stash briefly, trimmed by age.
+                stashedJpegs.put(timestamp, bytes)
+                trimStillsLocked(timestamp)
                 null
             } else {
                 still to bytes
@@ -949,9 +947,7 @@ class CameraController(
             val stashed = stashedJpegs.remove(timestamp)
             if (stashed == null) {
                 pendingStills[timestamp] = still
-                while (pendingStills.size > MAX_PENDING_ENTRIES) {
-                    pendingStills.remove(pendingStills.entries.first().key)
-                }
+                trimStillsLocked(timestamp)
             }
             stashed
         }
@@ -1011,7 +1007,7 @@ class CameraController(
                 pendingImages.put(timestamp, image)?.let { previous ->
                     runCatching { previous.close() }
                 }
-                trimPendingLocked()
+                trimPendingLocked(timestamp)
             }
             found
         }
@@ -1026,7 +1022,7 @@ class CameraController(
             val found = pendingImages.remove(timestamp)
             if (found == null) {
                 pendingResults[timestamp] = pending
-                trimPendingLocked()
+                trimPendingLocked(timestamp)
             }
             found
         }
@@ -1036,16 +1032,47 @@ class CameraController(
         }
     }
 
-    private fun trimPendingLocked() {
-        while (pendingImages.size > MAX_PENDING_ENTRIES) {
-            val oldestKey = pendingImages.entries.first().key
-            pendingImages.remove(oldestKey)?.let { evicted ->
+    /**
+     * Correlation leak guard. Sensor timestamps are monotonic nanoseconds, so
+     * the entry keys double as age stamps: anything the newest frame has
+     * outlived by [MAX_PENDING_AGE_NS] belongs to a dropped CaptureResult and
+     * is reclaimed immediately (its RAW buffer gets closed). The count caps are
+     * kept as a second line of defence for pathological same-clock bursts.
+     */
+    private fun trimPendingLocked(newestTimestampNs: Long) {
+        while (true) {
+            val oldest = pendingImages.entries.firstOrNull() ?: break
+            if (pendingImages.size <= MAX_PENDING_ENTRIES &&
+                newestTimestampNs - oldest.key <= MAX_PENDING_AGE_NS
+            ) break
+            pendingImages.remove(oldest.key)?.let { evicted ->
                 runCatching { evicted.close() }
+                Log.w(TAG, "Reclaimed stale RAW frame with no capture result")
             }
         }
-        while (pendingResults.size > MAX_PENDING_ENTRIES) {
-            val oldestKey = pendingResults.entries.first().key
-            pendingResults.remove(oldestKey)
+        while (true) {
+            val oldest = pendingResults.entries.firstOrNull() ?: break
+            if (pendingResults.size <= MAX_PENDING_ENTRIES &&
+                newestTimestampNs - oldest.key <= MAX_PENDING_AGE_NS
+            ) break
+            pendingResults.remove(oldest.key)
+        }
+    }
+
+    private fun trimStillsLocked(newestTimestampNs: Long) {
+        while (true) {
+            val oldest = pendingStills.entries.firstOrNull() ?: break
+            if (pendingStills.size <= MAX_PENDING_ENTRIES &&
+                newestTimestampNs - oldest.key <= MAX_PENDING_AGE_NS
+            ) break
+            pendingStills.remove(oldest.key)
+        }
+        while (true) {
+            val oldest = stashedJpegs.entries.firstOrNull() ?: break
+            if (stashedJpegs.size <= MAX_STASHED_JPEGS &&
+                newestTimestampNs - oldest.key <= MAX_PENDING_AGE_NS
+            ) break
+            stashedJpegs.remove(oldest.key)
         }
     }
 
@@ -1180,6 +1207,9 @@ class CameraController(
         private const val RAW_MAX_IMAGES = 4
         private const val MAX_PENDING_ENTRIES = 6
         private const val MAX_STASHED_JPEGS = 2
+        // A capture result never arrives >1s late on any shipped HAL; 5s is a
+        // generous dead-letter threshold for dropped frames / CaptureFailure.
+        private const val MAX_PENDING_AGE_NS = 5_000_000_000L
         private const val MAX_JPEG_DIMENSION = 4096
         private const val MAX_PREVIEW_WIDTH = 1920
         private const val MAX_PREVIEW_HEIGHT = 1440

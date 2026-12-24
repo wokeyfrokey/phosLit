@@ -165,8 +165,15 @@ class GitHubUpdater(
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(installIntent)
-        return true
+        // Some hardened ROMs strip the package installer entirely; never crash
+        // the app over it — report failure so the UI can explain instead.
+        return try {
+            context.startActivity(installIntent)
+            true
+        } catch (e: Exception) {
+            android.util.Log.e("GitHubUpdater", "Install intent failed to launch", e)
+            false
+        }
     }
 
     private fun fetchApiJson(urlString: String): String? {

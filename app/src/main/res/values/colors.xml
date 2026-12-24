@@ -20,5 +20,4 @@
     <color name="phos_text_secondary">#A1A1A6</color>
     <color name="phos_text_muted">#636366</color>
     <color name="phos_shutter_inner">#F5F5F7</color>
-    <color name="phos_shutter_ring">#FFFFFFFF</color>
 </resources>

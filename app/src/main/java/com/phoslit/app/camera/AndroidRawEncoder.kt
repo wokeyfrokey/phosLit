@@ -29,8 +29,15 @@ class AndroidRawEncoder(
         cameraId: String,
         look: LookParams?
     ) {
+        // The DNG is the precious artifact: if only the metadata sidecar fails,
+        // log it but let the RAW save still report success (the negative is
+        // already published to DCIM; failing the whole call would lie about it).
         writeDngAtomic(baseName, image, characteristics, result)
-        writeSidecarAtomic(baseName, image, result, cameraId, look)
+        try {
+            writeSidecarAtomic(baseName, image, result, cameraId, look)
+        } catch (e: Exception) {
+            android.util.Log.e("AndroidRawEncoder", "Sidecar write failed for $baseName", e)
+        }
     }
 
     /**

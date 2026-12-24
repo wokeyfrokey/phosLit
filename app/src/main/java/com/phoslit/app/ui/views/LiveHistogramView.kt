@@ -112,13 +112,16 @@ class LiveHistogramView @JvmOverloads constructor(
     }
 
     private val scratch = Path()
+    private val cardRect = RectF()
+    private val baseRect = RectF()
 
     override fun onDraw(canvas: Canvas) {
-        val card = RectF(0f, 0f, width.toFloat(), height.toFloat())
-        canvas.drawRoundRect(card, corner, corner, fillPaint)
+        cardRect.set(0f, 0f, width.toFloat(), height.toFloat())
+        canvas.drawRoundRect(cardRect, corner, corner, fillPaint)
 
         val pad = 8f * density
-        val base = RectF(pad, pad, width - pad, height - pad)
+        val base = baseRect
+        base.set(pad, pad, width - pad, height - pad)
         if (dirty) {
             areaPath(scratch, binsR, base, peak)
             canvas.drawPath(scratch, redPaint)
@@ -130,7 +133,7 @@ class LiveHistogramView @JvmOverloads constructor(
             canvas.drawPath(scratch, lumaPaint)
             dirty = false
         }
-        canvas.drawRoundRect(card, corner, corner, borderPaint)
+        canvas.drawRoundRect(cardRect, corner, corner, borderPaint)
     }
 
     fun clearData() {

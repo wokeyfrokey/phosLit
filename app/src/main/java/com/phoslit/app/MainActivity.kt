@@ -250,6 +250,10 @@ class MainActivity : AppCompatActivity() {
         viewfinder.onResume()
         if (hasCameraPermission() && configurePreviewSurface != null) {
             openSelectedCameraIfReady()
+        } else if (!hasCameraPermission()) {
+            // Permission revoked from system settings while we were away: never
+            // crash, just tell the user why the viewfinder is dark.
+            showStatusPill("Camera permission required — grant it in Settings")
         }
     }
 

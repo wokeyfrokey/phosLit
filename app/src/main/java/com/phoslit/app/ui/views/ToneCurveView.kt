@@ -120,8 +120,15 @@ class ToneCurveView @JvmOverloads constructor(
         onCurveChanged?.invoke(pointsFlat())
     }
 
-    private fun plotRect(): RectF =
-        RectF(pad, pad, width - pad, height - pad)
+    // Reused draw scratch (lint DrawAllocation: never allocate in onDraw).
+    private val plotRectF = RectF()
+    private val cardRect = RectF()
+    private val curvePath = Path()
+
+    private fun plotRect(): RectF {
+        plotRectF.set(pad, pad, width - pad, height - pad)
+        return plotRectF
+    }
 
     private fun toPlot(x: Float, y: Float): FloatArray {
         val r = plotRect()
@@ -236,12 +243,12 @@ class ToneCurveView @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
-        val r = plotRect()
-        val card = RectF(0f, 0f, width.toFloat(), height.toFloat())
-        canvas.drawRoundRect(card, corner, corner, fillPaint)
-        canvas.drawRoundRect(card, corner, corner, borderPaint)
+        cardRect.set(0f, 0f, width.toFloat(), height.toFloat())
+        canvas.drawRoundRect(cardRect, corner, corner, fillPaint)
+        canvas.drawRoundRect(cardRect, corner, corner, borderPaint)
 
         // 4x4 reference grid + identity diagonal.
+        val r = plotRect()
         for (i in 1..3) {
             val gx = r.left + r.width() * i / 4f
             val gy = r.top + r.height() * i / 4f
@@ -251,7 +258,8 @@ class ToneCurveView @JvmOverloads constructor(
         canvas.drawLine(r.left, r.bottom, r.right, r.top, refPaint)
 
         // Spline sampled from the same monotone evaluator the ramp bake uses.
-        val curve = Path()
+        val curve = curvePath
+        curve.rewind()
         val flat = pointsFlat()
         val steps = 96
         for (s in 0..steps) {
