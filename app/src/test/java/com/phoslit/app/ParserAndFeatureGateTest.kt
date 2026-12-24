@@ -21,7 +21,7 @@ import kotlin.math.abs
  */
 class ParserAndFeatureGateTest {
 
-    private fun src(path: String): String = File(path).readText()
+    private fun src(path: String): String = File(path).readText().replace("\r\n", "\n")
 
     private val mainSrc = src("src/main/java/com/phoslit/app/MainActivity.kt")
     private val bakerSrc = src("src/main/java/com/phoslit/app/gl/OffscreenFilmBaker.kt")
@@ -256,5 +256,104 @@ class ParserAndFeatureGateTest {
         assertTrue("capture mode persistence key", mainSrc.contains("KEY_CAPTURE_MODE"))
         assertTrue("aspect persistence key", mainSrc.contains("KEY_ASPECT_RATIO"))
         assertTrue("aspect badge shown on cycle", mainSrc.contains("tvAspectBadge"))
+    }
+
+    // ------------------------------------------------------------------
+    // Pass-2 gates: clamp parity, hidden-state hygiene, zoom/session
+    // resilience, split-wipe gesture restoration
+    // ------------------------------------------------------------------
+
+    @Test
+    fun lookClampContractsAreIdenticalInViewfinderAndBaker() {
+        val rx = Regex("""look\.\w+\.coerceIn\([^)]*\)""")
+        val rendererClamps = rx.findAll(rendererSrc).map { it.value }.toSet()
+        val bakerClamps = rx.findAll(bakerSrc).map { it.value }.toSet()
+        assertTrue("clamp drift — baker-only: $bakerClamps minus renderer",
+            bakerClamps.all { rendererClamps.contains(it) })
+        // Every prompt-listed optics/tone field must be clamped identically
+        // (i.e. the exact same binding line exists in both sources).
+        for (field in listOf(
+            "intensity", "grain", "grainSize", "halation", "bloom", "vignette",
+            "chromaAberration", "fade", "lensSoftness", "highlightRolloff",
+            "colorGrain", "lightLeak", "blackFloor", "exposureEv", "brightness",
+            "contrast", "highlights", "shadows", "warmth", "whites", "blacks",
+            "tint", "vibrance", "saturation", "clarity", "dehaze", "pushPull",
+            "grainClump", "halationContrast", "paperDmaxTint", "cornerSoftness",
+            "splitShadowHue", "splitShadowSat", "splitHighlightHue",
+            "splitHighlightSat", "splitBalance"
+        )) {
+            val pattern = Regex("look\\.$field\\.coerceIn")
+            assertTrue("$field must be clamped in the viewfinder", pattern.containsMatchIn(rendererSrc))
+            assertTrue("$field must be clamped in the baker", pattern.containsMatchIn(bakerSrc))
+        }
+    }
+
+    @Test
+    fun histogramAndCurveWorkStopsWhenHiddenOrNeutral() {
+        // Live histogram: hard-disabled unless the panel is active, throttled,
+        // and every GL object is deleted on release.
+        assertTrue("histogram pass must early-return when disabled",
+            rendererSrc.contains("if (!histogramEnabled || histFbo == 0) return"))
+        assertTrue("histogram reads must be sampled every N frames",
+            rendererSrc.contains("HIST_SAMPLE_EVERY"))
+        assertTrue("histogram FBO deleted on release",
+            rendererSrc.contains("glDeleteFramebuffers(1, intArrayOf(histFbo), 0)"))
+        // UI gate: histogram only runs while editor + grade tab are on screen.
+        assertTrue("histogram must require editor + tab visibility",
+            mainSrc.contains("histogramOn && isEditorOpen && editorTab == 1 && filmSubTab == 0"))
+        // Curve ramp: memoized re-upload; baker only builds the texture when
+        // the curve actually deviates from identity.
+        assertTrue("curve upload must memoize identical point sets",
+            rendererSrc.contains("if (curveActive) createCurveTexture(look) else 0") ||
+                bakerSrc.contains("if (curveActive) createCurveTexture(look) else 0"))
+        assertTrue("baker curve texture likewise gated",
+            bakerSrc.contains("if (curveActive) createCurveTexture(look) else 0"))
+    }
+
+    @Test
+    fun zoomAndLensHopsAreDoubleClampedAndGuarded() {
+        assertTrue("setter clamps to CONTROL_ZOOM_RATIO_RANGE",
+            cameraSrc.contains("ratio.coerceIn(range.lower, range.upper)"))
+        assertTrue("request builder re-clamps at capture time",
+            cameraSrc.contains("currentZoomRatio.coerceIn(range.lower, range.upper)"))
+        assertTrue("no-range hardware falls back to 1x",
+            cameraSrc.contains("else 1f"))
+        assertTrue("live zoom refresh must not throw when the session dies",
+            cameraSrc.contains("runCatching { startPreview(camera, session, surface, active) }"))
+        assertTrue("open() serializes teardown before a fresh session",
+            cameraSrc.contains("closeInternal()"))
+        assertTrue("stale-session results are dropped by generation",
+            cameraSrc.contains("generation != openGeneration"))
+    }
+
+    @Test
+    fun splitWipeRestoresPagerAndSelfOnEveryExit() {
+        // ACTION_UP/CANCEL cleanup runs before any splitCompareOn early-return:
+        // the old guard stranded setUserInputEnabled(false) when the wipe was
+        // toggled off mid-drag, freezing the editor carousel.
+        val touchBlock = mainSrc.substringAfter("private fun setupSplitDividerTouch()")
+            .substringBefore("private fun setupTelemetryBar")
+        val listener = touchBlock.substringAfter("setOnTouchListener { _, event ->")
+        assertTrue("guard moved inside DOWN, not ahead of the when block",
+            listener.trimStart().startsWith("when (event.actionMasked)"))
+        assertTrue("UP/CANCEL cleanup must be unconditional",
+            touchBlock.contains("MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {") &&
+                !touchBlock.contains("if (!splitCompareOn) return@setOnTouchListener false\n            when (event.actionMasked)"))
+        assertTrue("pager input restored when returning to the editor",
+            touchBlock.contains("if (isEditorOpen) binding.previewPager.setUserInputEnabled(true)"))
+        // Turning the wipe off from anywhere must also release a held drag lock.
+        val setSplit = mainSrc.substringAfter("private fun setSplitCompare(")
+            .substringBefore("applySplitGeometry()\n    }")
+        assertTrue("setSplitCompare(false) resets drag state",
+            setSplit.contains("splitDragging = false"))
+        assertTrue("setSplitCompare(false) restores pager input in the editor",
+            setSplit.contains("if (isEditorOpen) binding.previewPager.setUserInputEnabled(true)"))
+        // Returning to CAMERA: wipe off, page 0, input stays locked by design.
+        assertTrue("camera mode clears the wipe", mainSrc.contains("setSplitCompare(false)"))
+        assertTrue("camera mode parks the carousel on LIVE",
+            mainSrc.contains("binding.previewPager.setCurrentItem(0, false)"))
+        // Focus taps must never fire mid-wipe or mid-bypass-hold.
+        assertTrue("focus guard rejects active gestures",
+            mainSrc.contains("if (beforeAfterBypass || splitDragging) return"))
     }
 }

@@ -591,6 +591,11 @@ class MainActivity : AppCompatActivity() {
             )
         } else {
             splitDragging = false
+            binding.previewPager.requestDisallowInterceptTouchEvent(false)
+            // A drag may have locked the pager right before the wipe was turned
+            // off from elsewhere (second finger on the toggle): restore input so
+            // the editor carousel never stays frozen with no divider to scrub.
+            if (isEditorOpen) binding.previewPager.setUserInputEnabled(true)
             binding.splitCompareOverlay.visibility = View.GONE
             binding.btnToggleSplit.setBackgroundResource(R.drawable.bg_pager_dots_pill)
             binding.btnToggleSplit.setTextColor(
@@ -655,9 +660,9 @@ class MainActivity : AppCompatActivity() {
     private fun setupSplitDividerTouch() {
         val slopPx = 24f * resources.displayMetrics.density
         binding.splitCompareOverlay.setOnTouchListener { _, event ->
-            if (!splitCompareOn) return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    if (!splitCompareOn) return@setOnTouchListener false
                     val w = binding.splitCompareOverlay.width
                     splitDragging = w > 0 &&
                         kotlin.math.abs(event.x - splitCompareX * w) <= slopPx
@@ -669,7 +674,7 @@ class MainActivity : AppCompatActivity() {
                     splitDragging
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (splitDragging) {
+                    if (splitDragging && splitCompareOn) {
                         val w = binding.splitCompareOverlay.width
                         if (w > 0) {
                             splitCompareX = (event.x / w).coerceIn(0.02f, 0.98f)
@@ -679,6 +684,10 @@ class MainActivity : AppCompatActivity() {
                     splitDragging
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    // Cleanup runs unconditionally: splitCompareOn can flip to
+                    // false (toggle tap / mode hop) while a drag still holds the
+                    // pager locked; an early return here used to strand
+                    // setUserInputEnabled(false) and freeze the carousel.
                     val consumed = splitDragging
                     splitDragging = false
                     binding.previewPager.requestDisallowInterceptTouchEvent(false)
