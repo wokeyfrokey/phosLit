@@ -89,6 +89,9 @@ android {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    // Real org.json on the JVM so the .phoslit round-trip audit is meaningful
+    // (the stub in android.jar would return defaults for every getter).
+    testImplementation("org.json:json:20240303")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")

@@ -1,6 +1,7 @@
 package com.phoslit.app
 
 import android.Manifest
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -58,6 +59,7 @@ import com.phoslit.app.lut.BuiltInFilmLuts
 import com.phoslit.app.lut.KotlinLutParser
 import com.phoslit.app.templates.FilmTemplate
 import com.phoslit.app.templates.PresetAdapter
+import com.phoslit.app.templates.PresetArchive
 import com.phoslit.app.templates.PresetIcon
 import com.phoslit.app.templates.TemplateStore
 import com.phoslit.app.updater.GitHubUpdater
@@ -149,6 +151,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---- .phoslit preset sharing (self-contained ZIP: params + custom cube) ----
+    private var pendingExportTemplate: FilmTemplate? = null
+
+    private val exportPresetLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            writePresetArchive(uri)
+        } else {
+            pendingExportTemplate = null
+        }
+    }
+
+    private val importPresetLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            importPresetFromUri(uri)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -218,6 +241,8 @@ class MainActivity : AppCompatActivity() {
         loadInitialTemplates()
         ensureCameraPermissionAndStart()
         checkForUpdates(manual = false)
+        // A .phoslit tapped from Files/WhatsApp/Telegram lands here on cold start.
+        handleViewIntent(intent)
     }
 
     override fun onResume() {
@@ -683,6 +708,17 @@ class MainActivity : AppCompatActivity() {
         binding.btnEditorDelete.setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             deleteActivePreset()
+        }
+
+        // ---- .phoslit self-contained preset export / import ----
+        binding.btnExportPreset.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            exportActivePreset()
+        }
+
+        binding.btnImportPreset.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            importPresetLauncher.launch(arrayOf("*/*"))
         }
 
         // Category tabs: keep the deck shallow so the viewfinder stays unobstructed.
@@ -1883,6 +1919,78 @@ class MainActivity : AppCompatActivity() {
             }
         }
         return uri.lastPathSegment
+    }
+
+    /** Snapshot the live draft (or active preset) and launch the create-file sheet. */
+    private fun exportActivePreset() {
+        val source = draftTemplate ?: activeTemplate ?: return
+        // Fold any uncommitted name typed in the editor header into the file.
+        val typedName = binding.etPresetName.text?.toString()?.trim().orEmpty()
+        val snapshot = source.copy(name = typedName.ifBlank { source.name })
+        pendingExportTemplate = snapshot
+        exportPresetLauncher.launch(PresetArchive.suggestedFileName(snapshot))
+    }
+
+    private fun writePresetArchive(uri: Uri) {
+        val template = pendingExportTemplate
+        pendingExportTemplate = null
+        if (template == null) {
+            showStatusPill("Nothing to export")
+            return
+        }
+        lifecycleScope.launch {
+            showStatusPill("Exporting ${template.name}…")
+            try {
+                withContext(Dispatchers.IO) {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        PresetArchive.exportToStream(template, templateStore, out)
+                    } ?: throw IllegalStateException("unable to open destination")
+                }
+                showStatusPill("Exported ${PresetArchive.suggestedFileName(template)}")
+            } catch (e: Exception) {
+                showStatusPill("Export failed: ${e.message ?: "IO error"}")
+            }
+        }
+    }
+
+    /** Reads a `.phoslit` (or bare JSON) preset, persists it, and applies it live. */
+    private fun importPresetFromUri(uri: Uri) {
+        lifecycleScope.launch {
+            showStatusPill("Reading preset…")
+            try {
+                val imported = withContext(Dispatchers.IO) {
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        PresetArchive.importFromStream(input, templateStore)
+                    } ?: throw IllegalStateException("unable to read file")
+                }
+                templates = templateStore.upsertTemplate(imported)
+                // Imported presets are independent copies; keep editor state clean.
+                if (isEditorOpen) {
+                    isEditorOpen = false
+                    draftTemplate = null
+                    showDock(editor = false)
+                }
+                selectTemplate(imported)
+                showStatusPill("Imported ${imported.name}")
+            } catch (e: Exception) {
+                showStatusPill("Import failed: ${e.message ?: "invalid preset"}")
+            }
+        }
+    }
+
+    /** ACTION_VIEW handoff from Files / chat apps tapping a .phoslit file. */
+    private fun handleViewIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        // Consume it so config changes / task re-entry never re-import silently.
+        intent.data = null
+        importPresetFromUri(uri)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleViewIntent(intent)
     }
 
     private fun currentLookParams(): LookParams =

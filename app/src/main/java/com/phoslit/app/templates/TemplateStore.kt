@@ -133,7 +133,7 @@ data class FilmTemplate(
     ).clamped()
 }
 
-class TemplateStore(context: Context) {
+class TemplateStore(context: Context) : PresetArchive.PresetLutStorage {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val lutDir = File(context.filesDir, "luts").apply { mkdirs() }
@@ -380,7 +380,7 @@ class TemplateStore(context: Context) {
         return com.phoslit.app.core.ToneCurveMath.sanitize(flat)
     }
 
-    fun saveLutBytes(displayName: String, bytes: ByteArray): String {
+    override fun saveLutBytes(displayName: String, bytes: ByteArray): String {
         val sanitized = displayName
             .substringAfterLast('/')
             .substringAfterLast('\\')
@@ -396,7 +396,7 @@ class TemplateStore(context: Context) {
         return finalName
     }
 
-    fun readLutBytes(fileName: String): ByteArray? {
+    override fun readLutBytes(fileName: String): ByteArray? {
         val file = File(lutDir, fileName)
         return if (file.isFile) file.readBytes() else null
     }

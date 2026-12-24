@@ -31,6 +31,25 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- Open a shared .phoslit preset straight from Files / chat apps.
+                 Path + type attributes must live on the SAME <data> element,
+                 otherwise the union of attributes hijacks unrelated files. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="*"
+                    android:mimeType="*/*"
+                    android:pathPattern=".*\\.phoslit"
+                    android:scheme="content" />
+                <data
+                    android:host="*"
+                    android:mimeType="*/*"
+                    android:pathPattern=".*\\.phoslit"
+                    android:scheme="file" />
+            </intent-filter>
         </activity>
 
         <provider
