@@ -89,6 +89,11 @@ class GlesViewfinder(context: Context) : ViewfinderRenderer {
         glView.requestRender()
     }
 
+    override fun setCompareSplit(x: Float) {
+        renderer.setCompareSplit(x)
+        glView.requestRender()
+    }
+
     override fun setHistogramEnabled(enabled: Boolean) {
         renderer.histogramEnabled = enabled
         if (enabled) glView.requestRender()

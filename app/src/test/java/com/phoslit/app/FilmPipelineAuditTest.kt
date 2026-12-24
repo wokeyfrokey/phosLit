@@ -164,6 +164,36 @@ class FilmPipelineAuditTest {
         assertTrue("baker must not string-replace shader source", !bakerSrc.contains(".replace("))
     }
 
+    @Test
+    fun splitWipeIsViewfinderOnly() {
+        val rendererSrc = File("src/main/java/com/phoslit/app/gl/LutRenderer.kt").readText()
+        val bakerSrc = File("src/main/java/com/phoslit/app/gl/OffscreenFilmBaker.kt").readText()
+        // The split-wipe uniform must exist on both GL paths (drift-trap gate
+        // already forces the lookup) but ONLY the renderer may feed it a
+        // user-driven value; the baker hardcodes the disabled sentinel.
+        assertTrue(
+            "renderer must push the draggable divider value into uCompareSplitX",
+            rendererSrc.contains("glUniform1f(compositeCompareSplitLoc, compareSplitX)")
+        )
+        assertTrue(
+            "baker must NEVER enable the split wipe for exports (drift trap #3)",
+            bakerSrc.contains("glUniform1f(compositeCompareSplitLoc, -1f)")
+        )
+        val bakerSplitSets = Regex("glUniform1f\\(compositeCompareSplitLoc,\\s*([^)]+)\\)")
+            .findAll(bakerSrc)
+            .map { it.groupValues[1].trim() }
+            .toList()
+        assertTrue(
+            "baker must not wire any variable into uCompareSplitX",
+            bakerSplitSets.isNotEmpty() && bakerSplitSets.all { it == "-1f" }
+        )
+        // Live-page contract: negative sentinel disables the wipe in the shader.
+        assertTrue(
+            "shader must gate the wipe on the negative sentinel",
+            rendererSrc.contains("uCompareSplitX >= 0.0")
+        )
+    }
+
     // ---- Lightroom-style grading suite audits --------------------------------
 
     @Test

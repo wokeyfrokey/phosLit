@@ -35,6 +35,10 @@ class LutRenderer(
     /** Before/After comparison: long-press on the viewfinder while the editor is open. */
     private val bypassGrading = AtomicBoolean(false)
 
+    /** DaVinci split-wipe divider in screen-uv space; negative = wipe disabled. */
+    @Volatile
+    private var compareSplitX = -1f
+
     /** Live histogram sampling (only active while the editor's LUT tab toggle is on). */
     @Volatile
     var histogramEnabled = false
@@ -142,6 +146,7 @@ class LutRenderer(
     private var compositeSplitBalanceLoc = -1
     private var compositeSplitActiveLoc = -1
     private var compositeBypassLoc = -1
+    private var compositeCompareSplitLoc = -1
     private var compositeGrainClumpLoc = -1
     private var compositeHalationContrastLoc = -1
     private var compositePaperDmaxLoc = -1
@@ -173,6 +178,11 @@ class LutRenderer(
 
     fun setBypassGrading(active: Boolean) {
         bypassGrading.set(active)
+    }
+
+    /** Toggle the viewfinder-only split-compare wipe (x in 0..1, negative off). */
+    fun setCompareSplit(x: Float) {
+        compareSplitX = x
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -380,6 +390,9 @@ class LutRenderer(
         GLES30.glUniform1f(compositeCornerSoftnessLoc, look.cornerSoftness.coerceIn(0f, 1f))
         GLES30.glUniform1f(compositePushPullLoc, look.pushPull.coerceIn(-2f, 2f))
         GLES30.glUniform1f(compositeBypassLoc, if (bypass) 1f else 0f)
+        // Viewfinder-only DaVinci split wipe; exports never see a non-negative value
+        // (the baker hardcodes -1f). Read once per frame for a coherent divider.
+        GLES30.glUniform1f(compositeCompareSplitLoc, compareSplitX)
 
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
 
@@ -570,6 +583,7 @@ class LutRenderer(
         compositeSplitBalanceLoc = GLES30.glGetUniformLocation(compositeProgram, "uSplitBalance")
         compositeSplitActiveLoc = GLES30.glGetUniformLocation(compositeProgram, "uSplitActive")
         compositeBypassLoc = GLES30.glGetUniformLocation(compositeProgram, "uBeforeAfterBypass")
+        compositeCompareSplitLoc = GLES30.glGetUniformLocation(compositeProgram, "uCompareSplitX")
         compositeGrainClumpLoc = GLES30.glGetUniformLocation(compositeProgram, "uGrainClump")
         compositeHalationContrastLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationContrast")
         compositePaperDmaxLoc = GLES30.glGetUniformLocation(compositeProgram, "uPaperDmaxTint")
@@ -976,6 +990,7 @@ uniform float uPaperDmaxTint;
 uniform float uCornerSoftness;
 uniform float uPushPull;
 uniform float uBeforeAfterBypass;
+uniform float uCompareSplitX;
 
 out vec4 fragColor;
 
@@ -1032,6 +1047,16 @@ void main() {
     float effGrainSize = uGrainSize * (1.0 + max(uPushPull, 0.0) * 0.25);
     float effGrain = uGrain + max(uPushPull, 0.0) * 0.05;
     float effRolloff = uHighlightRolloff * (1.0 + uPushPull * 0.18);
+
+    // --- 0c) DaVinci-style split wipe input: capture the untouched frame BEFORE
+    //         any optics/tone/LUT math so the left of the divider can output it
+    //         verbatim at the end. uCompareSplitX < 0 disables the wipe entirely
+    //         (the export baker always runs disabled; the sample is skipped, so
+    //         the neutral path costs zero extra texture fetches).
+    vec3 rawFrame;
+    if (uCompareSplitX >= 0.0) {
+        rawFrame = texture(uCameraTex, vCameraUv).rgb;
+    }
 
     // --- 1) Lens input: edge-weighted radial chromatic aberration (R/B split, sharp center).
     vec3 baseColor;
@@ -1336,7 +1361,14 @@ void main() {
         color *= vig;
     }
 
-    fragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+    // --- 8) Output. With the split wipe active, everything left of the divider
+    //         shows the pristine source frame (no grading, LUT, grain, fade or
+    //         vignette); everything right shows the fully graded result.
+    if (uCompareSplitX >= 0.0 && vScreenUv.x < uCompareSplitX) {
+        fragColor = vec4(clamp(rawFrame, 0.0, 1.0), 1.0);
+    } else {
+        fragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+    }
 }
 """
 

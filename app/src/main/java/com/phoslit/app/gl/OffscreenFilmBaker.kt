@@ -118,6 +118,7 @@ class OffscreenFilmBaker {
     private var compositeSplitBalanceLoc = -1
     private var compositeSplitActiveLoc = -1
     private var compositeBypassLoc = -1
+    private var compositeCompareSplitLoc = -1
     private var compositeGrainClumpLoc = -1
     private var compositeHalationContrastLoc = -1
     private var compositePaperDmaxLoc = -1
@@ -457,6 +458,7 @@ class OffscreenFilmBaker {
         compositeSplitBalanceLoc = GLES30.glGetUniformLocation(compositeProgram, "uSplitBalance")
         compositeSplitActiveLoc = GLES30.glGetUniformLocation(compositeProgram, "uSplitActive")
         compositeBypassLoc = GLES30.glGetUniformLocation(compositeProgram, "uBeforeAfterBypass")
+        compositeCompareSplitLoc = GLES30.glGetUniformLocation(compositeProgram, "uCompareSplitX")
         compositeGrainClumpLoc = GLES30.glGetUniformLocation(compositeProgram, "uGrainClump")
         compositeHalationContrastLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationContrast")
         compositePaperDmaxLoc = GLES30.glGetUniformLocation(compositeProgram, "uPaperDmaxTint")
@@ -739,6 +741,9 @@ class OffscreenFilmBaker {
                 GLES30.glUniform1f(compositeCornerSoftnessLoc, look.cornerSoftness.coerceIn(0f, 1f))
                 GLES30.glUniform1f(compositePushPullLoc, look.pushPull.coerceIn(-2f, 2f))
                 GLES30.glUniform1f(compositeBypassLoc, 0f)
+                // The DaVinci split wipe is a viewfinder-only comparison tool:
+                // exports (and carousel scene bakes) always render the full frame.
+                GLES30.glUniform1f(compositeCompareSplitLoc, -1f)
 
                 GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
                 GLES30.glBindVertexArray(0)

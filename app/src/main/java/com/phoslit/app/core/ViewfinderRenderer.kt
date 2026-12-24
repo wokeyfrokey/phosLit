@@ -16,6 +16,9 @@ interface ViewfinderRenderer {
     /** Before/After comparison: true renders the raw camera frame, grading skipped. */
     fun setBypassGrading(active: Boolean) {}
 
+    /** DaVinci-style split wipe: left of x shows the raw frame. Negative disables. */
+    fun setCompareSplit(x: Float) {}
+
     /** Live histogram tap-back sampling on/off (only meaningful while the editor is open). */
     fun setHistogramEnabled(enabled: Boolean) {}
 

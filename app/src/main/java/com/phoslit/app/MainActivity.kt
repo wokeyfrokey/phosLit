@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.res.ColorStateList
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -107,7 +108,13 @@ class MainActivity : AppCompatActivity() {
     private val sceneHints = arrayOfNulls<TextView>(4)
     private val sceneSourceCache = arrayOfNulls<Bitmap>(4)
     private val sceneGradedCache = arrayOfNulls<Bitmap>(4)
+    private val sceneOriginalViews = arrayOfNulls<ImageView>(4)
     private val dotViews = mutableListOf<View>()
+
+    // ---- DaVinci-style split-compare wipe (editor + preview only) ----
+    private var splitCompareOn = false
+    private var splitCompareX = 0.5f
+    private var splitDragging = false
 
     private var rawLenses: List<RawLensInfo> = emptyList()
     private var zoomSteps: List<ZoomStep> = emptyList()
@@ -316,6 +323,11 @@ class MainActivity : AppCompatActivity() {
                 binding.previewPager.setCurrentItem(current + 1, true)
             }
         }
+        binding.btnToggleSplit.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            setSplitCompare(!splitCompareOn)
+        }
+        setupSplitDividerTouch()
         // Before/After press-hold lives on the live page now (the pager's
         // RecyclerView consumes touches before previewContainer ever sees them).
         attachBeforeAfterHold(carouselPages[0], null)
@@ -331,6 +343,18 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
+        // Split-compare needs an original layer BEHIND the graded image: the
+        // graded view gets clipped at the divider so the raw frame shows left.
+        val original = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = View.GONE
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        sceneOriginalViews[scene] = original
+        page.addView(original)
         val image = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             layoutParams = ViewGroup.LayoutParams(
@@ -360,6 +384,7 @@ class MainActivity : AppCompatActivity() {
         // Prime the ungraded original so the hold-compare never waits on disk.
         previewGrader?.requestSource(scene) { source ->
             sceneSourceCache[scene] = source
+            applySceneSplitClips()
         }
         return page
     }
@@ -411,6 +436,8 @@ class MainActivity : AppCompatActivity() {
             if (!(beforeAfterBypass && bypassHoldSlot == position)) {
                 sceneViews[position]?.setImageBitmap(graded)
                 sceneHints[position]?.visibility = View.GONE
+                // Fresh drawable: re-assert the split clip on the graded layer.
+                applySceneSplitClips()
             }
             if (stale != null && stale !== graded && !stale.isRecycled) stale.recycle()
         }
@@ -450,6 +477,120 @@ class MainActivity : AppCompatActivity() {
         binding.btnPagerPrev.alpha = if (position == 0) 0.3f else 0.85f
         binding.btnPagerNext.alpha =
             if (position == carouselPages.size - 1) 0.3f else 0.85f
+    }
+
+    // ---- DaVinci-style split-compare wipe -------------------------------------
+
+    /** Toggle the wipe. Active: divider starts centered at 0.5. Inactive: -1 off. */
+    private fun setSplitCompare(active: Boolean) {
+        if (active == splitCompareOn) return
+        splitCompareOn = active
+        if (active) {
+            splitCompareX = 0.5f
+            binding.splitCompareOverlay.visibility = View.VISIBLE
+            binding.btnToggleSplit.setBackgroundResource(R.drawable.bg_pill_active)
+            binding.btnToggleSplit.setTextColor(
+                ContextCompat.getColor(this, R.color.phos_accent_amber)
+            )
+        } else {
+            splitDragging = false
+            binding.splitCompareOverlay.visibility = View.GONE
+            binding.btnToggleSplit.setBackgroundResource(R.drawable.bg_pager_dots_pill)
+            binding.btnToggleSplit.setTextColor(
+                ContextCompat.getColor(this, R.color.phos_text_secondary)
+            )
+        }
+        applySplitGeometry()
+    }
+
+    /** Push the current divider position to the shader + the scene clip layers. */
+    private fun applySplitGeometry() {
+        viewfinder.setCompareSplit(if (splitCompareOn) splitCompareX else -1f)
+        if (!splitCompareOn) {
+            applySceneSplitClips()
+            return
+        }
+        val overlay = binding.splitCompareOverlay
+        if (overlay.width <= 0) {
+            overlay.post { applySplitGeometry() }
+            return
+        }
+        val px = splitCompareX * overlay.width
+        binding.splitDividerShadow.translationX = px - binding.splitDividerShadow.width / 2f
+        binding.splitDividerLine.translationX = px - binding.splitDividerLine.width / 2f
+        binding.splitDragHandle.translationX = px - binding.splitDragHandle.width / 2f
+        applySceneSplitClips()
+    }
+
+    /**
+     * Static pages fake the wipe in the view layer: the graded ImageView is
+     * clip-bounded to the divider's right side while an identical-layout raw
+     * ImageView underneath shows the untouched source. Fraction-of-view-x
+     * matches the shader's vScreenUv.x, so LIVE and SCENE pages line up.
+     */
+    private fun applySceneSplitClips() {
+        for (scene in 1..PreviewSceneGrader.SCENE_COUNT) {
+            val graded = sceneViews[scene] ?: continue
+            val original = sceneOriginalViews[scene] ?: continue
+            val src = sceneSourceCache[scene]
+            if (!splitCompareOn || src == null || src.isRecycled) {
+                graded.clipBounds = null
+                original.visibility = View.GONE
+                continue
+            }
+            original.setImageBitmap(src)
+            original.visibility = View.VISIBLE
+            if (graded.width <= 0) {
+                graded.post { applySceneSplitClips() }
+            } else {
+                graded.clipBounds = Rect(
+                    (splitCompareX * graded.width).toInt(), 0, graded.width, graded.height
+                )
+            }
+        }
+    }
+
+    /**
+     * Divider gestures: DOWN within +/-24dp of the line captures the whole
+     * stream and scrubs the wipe; anywhere else returns false so the touch
+     * falls through to the ViewPager2 for normal page swiping.
+     */
+    private fun setupSplitDividerTouch() {
+        val slopPx = 24f * resources.displayMetrics.density
+        binding.splitCompareOverlay.setOnTouchListener { _, event ->
+            if (!splitCompareOn) return@setOnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    val w = binding.splitCompareOverlay.width
+                    splitDragging = w > 0 &&
+                        kotlin.math.abs(event.x - splitCompareX * w) <= slopPx
+                    if (splitDragging) {
+                        // Belt and braces: no accidental page swipe mid-scrub.
+                        binding.previewPager.requestDisallowInterceptTouchEvent(true)
+                        binding.previewPager.setUserInputEnabled(false)
+                    }
+                    splitDragging
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (splitDragging) {
+                        val w = binding.splitCompareOverlay.width
+                        if (w > 0) {
+                            splitCompareX = (event.x / w).coerceIn(0.02f, 0.98f)
+                            applySplitGeometry()
+                        }
+                    }
+                    splitDragging
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val consumed = splitDragging
+                    splitDragging = false
+                    binding.previewPager.requestDisallowInterceptTouchEvent(false)
+                    if (isEditorOpen) binding.previewPager.setUserInputEnabled(true)
+                    consumed
+                }
+                else -> false
+            }
+        }
     }
 
     private fun setupTelemetryBar() {
@@ -1540,6 +1681,9 @@ class MainActivity : AppCompatActivity() {
             binding.btnPagerNext.visibility = View.VISIBLE
             binding.tvSceneBadge.visibility = View.VISIBLE
             binding.pagerDotsPill.visibility = View.VISIBLE
+            // Split wipe: fresh editor sessions always start with it off.
+            setSplitCompare(false)
+            binding.btnToggleSplit.visibility = View.VISIBLE
             binding.lensSwitcherContainer.animate().cancel()
             binding.lensSwitcherContainer.animate()
                 .alpha(0f)
@@ -1575,6 +1719,8 @@ class MainActivity : AppCompatActivity() {
                 .start()
             // Camera mode: lock the carousel back on LIVE and clear all chrome so
             // shooting stays completely uncluttered.
+            setSplitCompare(false)
+            binding.btnToggleSplit.visibility = View.GONE
             binding.previewPager.setUserInputEnabled(false)
             if (binding.previewPager.currentItem != 0) {
                 binding.previewPager.setCurrentItem(0, false)

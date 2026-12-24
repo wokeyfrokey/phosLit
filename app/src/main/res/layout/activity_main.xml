@@ -186,7 +186,106 @@
         android:visibility="gone"
         app:layout_constraintBottom_toBottomOf="@id/previewContainer"
         app:layout_constraintEnd_toEndOf="@id/previewContainer"
-        app:layout_constraintStart_toStartOf="@id/previewContainer" />
+        app:layout_constraintStart_toStartOf="@id/previewContainer"
+        app:layout_constraintTop_toTopOf="@id/previewContainer"
+        app:layout_constraintVertical_bias="1.0" />
+
+    <!-- DaVinci-style split-compare toggle (top-right of the preview frame). -->
+    <TextView
+        android:id="@+id/btnToggleSplit"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:layout_marginEnd="10dp"
+        android:background="@drawable/bg_pager_dots_pill"
+        android:clickable="true"
+        android:contentDescription="Toggle split-screen before/after wipe"
+        android:focusable="true"
+        android:fontFamily="monospace"
+        android:letterSpacing="0.12"
+        android:minHeight="28dp"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="5dp"
+        android:text="WIPE"
+        android:textColor="@color/phos_text_secondary"
+        android:textSize="9sp"
+        android:textStyle="bold"
+        android:visibility="gone"
+        app:layout_constraintEnd_toEndOf="@id/previewContainer"
+        app:layout_constraintTop_toTopOf="@id/previewContainer" />
+
+    <!-- Draggable split divider (shown only while split-compare is on). The whole
+         overlay only steals touches within the divider hit-slop; everywhere else
+         ViewPager2 swiping stays free. -->
+    <FrameLayout
+        android:id="@+id/splitCompareOverlay"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="@id/previewContainer"
+        app:layout_constraintEnd_toEndOf="@id/previewContainer"
+        app:layout_constraintStart_toStartOf="@id/previewContainer"
+        app:layout_constraintTop_toTopOf="@id/previewContainer">
+
+        <View
+            android:id="@+id/splitDividerShadow"
+            android:layout_width="4dp"
+            android:layout_height="match_parent"
+            android:layout_gravity="center_vertical"
+            android:background="#4D000000" />
+
+        <View
+            android:id="@+id/splitDividerLine"
+            android:layout_width="1.5dp"
+            android:layout_height="match_parent"
+            android:layout_gravity="center_vertical"
+            android:background="#CCFFFFFF" />
+
+        <TextView
+            android:id="@+id/splitDragHandle"
+            android:layout_width="30dp"
+            android:layout_height="30dp"
+            android:layout_gravity="center_vertical"
+            android:background="@drawable/bg_pager_chevron"
+            android:gravity="center"
+            android:text="↔"
+            android:textColor="@color/phos_text_primary"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/splitLabelOriginal"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|start"
+            android:layout_margin="8dp"
+            android:background="@drawable/bg_pager_dots_pill"
+            android:fontFamily="monospace"
+            android:letterSpacing="0.12"
+            android:paddingHorizontal="7dp"
+            android:paddingVertical="3dp"
+            android:text="ORIGINAL"
+            android:textColor="#A8FFFFFF"
+            android:textSize="8sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/splitLabelGraded"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|end"
+            android:layout_margin="8dp"
+            android:background="@drawable/bg_pager_dots_pill"
+            android:fontFamily="monospace"
+            android:letterSpacing="0.12"
+            android:paddingHorizontal="7dp"
+            android:paddingVertical="3dp"
+            android:text="GRADED"
+            android:textColor="#A8FF9F0A"
+            android:textSize="8sp"
+            android:textStyle="bold" />
+
+    </FrameLayout>
 
     <!-- Subtle Shutter Flash Overlay -->
     <View
