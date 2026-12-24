@@ -12,12 +12,14 @@ import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.addCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -161,6 +163,17 @@ class MainActivity : AppCompatActivity() {
         setupPresetCarousel()
         setupShutterDeck()
         setupInlineEditor()
+
+        // Apple-style back stack: the editor is a dock state, not an activity —
+        // back closes the editor first, only then leaves the camera.
+        onBackPressedDispatcher.addCallback(this) {
+            if (isEditorOpen) {
+                closeInlineEditor(discardChanges = true)
+            } else {
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+            }
+        }
 
         loadInitialTemplates()
         ensureCameraPermissionAndStart()
@@ -714,8 +727,64 @@ class MainActivity : AppCompatActivity() {
         // Reset to the TONE tab each time the editor opens.
         selectEditorTab(0)
 
-        binding.cameraControlsGroup.visibility = View.GONE
-        binding.editorSheet.visibility = View.VISIBLE
+        showDock(editor = true)
+    }
+
+    /**
+     * Unified bottom-dock state machine: CAMERA <-> PRESET_EDITOR with smooth
+     * cross-slide fades. The viewfinder never dims — controls swap in place.
+     */
+    private fun showDock(editor: Boolean) {
+        val d = resources.displayMetrics.density
+        if (editor) {
+            if (binding.editorSheet.visibility == View.VISIBLE) return
+            binding.cameraControlsGroup.animate().cancel()
+            binding.cameraControlsGroup.animate()
+                .alpha(0f)
+                .translationY(20f * d)
+                .setDuration(150L)
+                .withEndAction {
+                    binding.cameraControlsGroup.visibility = View.GONE
+                    binding.cameraControlsGroup.alpha = 1f
+                    binding.cameraControlsGroup.translationY = 0f
+                }
+                .start()
+            binding.editorSheet.animate().cancel()
+            binding.editorSheet.alpha = 0f
+            binding.editorSheet.translationY = 28f * d
+            binding.editorSheet.visibility = View.VISIBLE
+            binding.editorSheet.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setInterpolator(DecelerateInterpolator(1.6f))
+                .setDuration(240L)
+                .start()
+        } else {
+            if (binding.editorSheet.visibility == View.GONE &&
+                binding.cameraControlsGroup.visibility == View.VISIBLE
+            ) return
+            binding.editorSheet.animate().cancel()
+            binding.editorSheet.animate()
+                .alpha(0f)
+                .translationY(28f * d)
+                .setDuration(150L)
+                .withEndAction {
+                    binding.editorSheet.visibility = View.GONE
+                    binding.editorSheet.alpha = 1f
+                    binding.editorSheet.translationY = 0f
+                }
+                .start()
+            binding.cameraControlsGroup.animate().cancel()
+            binding.cameraControlsGroup.alpha = 0f
+            binding.cameraControlsGroup.translationY = -20f * d
+            binding.cameraControlsGroup.visibility = View.VISIBLE
+            binding.cameraControlsGroup.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setInterpolator(DecelerateInterpolator(1.6f))
+                .setDuration(240L)
+                .start()
+        }
     }
 
     private fun duplicateActiveDraft() {
@@ -763,8 +832,7 @@ class MainActivity : AppCompatActivity() {
         templates = remaining
         isEditorOpen = false
         draftTemplate = null
-        binding.editorSheet.visibility = View.GONE
-        binding.cameraControlsGroup.visibility = View.VISIBLE
+        showDock(editor = false)
         selectTemplate(remaining.first())
         showStatusPill("Deleted ${target.name}")
     }
@@ -787,8 +855,7 @@ class MainActivity : AppCompatActivity() {
         draftTemplate = null
         isEditorOpen = false
 
-        binding.editorSheet.visibility = View.GONE
-        binding.cameraControlsGroup.visibility = View.VISIBLE
+        showDock(editor = false)
         selectTemplate(finalTemplate)
         showStatusPill("Saved preset ${finalTemplate.name}")
     }
@@ -796,8 +863,7 @@ class MainActivity : AppCompatActivity() {
     private fun closeInlineEditor(discardChanges: Boolean) {
         isEditorOpen = false
         draftTemplate = null
-        binding.editorSheet.visibility = View.GONE
-        binding.cameraControlsGroup.visibility = View.VISIBLE
+        showDock(editor = false)
         if (discardChanges) {
             activeTemplate?.let { applyTemplateToViewfinder(it) }
         }

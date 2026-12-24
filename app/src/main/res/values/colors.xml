@@ -1,18 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Apple-inspired dark camera system: true black canvas, frosted capsules,
+         hairline borders, quiet grey hierarchy, single warm amber signal color. -->
     <color name="phos_black">#000000</color>
-    <color name="phos_surface">#121214</color>
-    <color name="phos_surface_elevated">#1C1C20</color>
-    <color name="phos_pill_bg">#B3141418</color>
-    <color name="phos_pill_border">#33FFFFFF</color>
-    <color name="phos_card_bg">#161619</color>
-    <color name="phos_card_border">#2B2B30</color>
-    <color name="phos_editor_bg">#E6111114</color>
+    <color name="phos_surface">#1C1C1E</color>
+    <color name="phos_surface_elevated">#2C2C2E</color>
+    <color name="phos_pill_bg">#CC1C1C1E</color>
+    <color name="phos_pill_border">#26FFFFFF</color>
+    <color name="phos_card_bg">#1C1C1E</color>
+    <color name="phos_card_border">#26FFFFFF</color>
+    <color name="phos_editor_bg">#F21C1C1E</color>
+    <color name="phos_segment_bg">#99000000</color>
     <color name="phos_accent_amber">#FF9F0A</color>
     <color name="phos_accent_amber_dim">#33FF9F0A</color>
-    <color name="phos_text_primary">#F5F5F7</color>
-    <color name="phos_text_secondary">#9E9EA7</color>
-    <color name="phos_text_muted">#6E6E78</color>
+    <color name="phos_text_primary">#FFFFFF</color>
+    <color name="phos_text_secondary">#A1A1A6</color>
+    <color name="phos_text_muted">#636366</color>
     <color name="phos_shutter_inner">#F5F5F7</color>
     <color name="phos_shutter_ring">#FFFFFFFF</color>
 </resources>
