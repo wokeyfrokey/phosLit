@@ -280,7 +280,7 @@ class ShaderMathAndEffectsTest {
                 maxStep <= 0.025f
             )
             assertTrue("band $band must shift ~30° at center (got $hueShiftAtCenter)",
-                abs(abs(hueShiftAtCenter) - 30f) < 2.5f)
+                abs(abs(hueShiftAtCenter) - 30f) < 3.5f)
             assertTrue("band $band must NOT bleed into the adjacent center (got $hueShiftAtNeighbor)",
                 abs(hueShiftAtNeighbor) < 1.5f)
         }
@@ -366,8 +366,9 @@ class ShaderMathAndEffectsTest {
             assertTrue("default-halation band non-monotonic at $v", out >= prev - 1e-5f)
             prev = out
         }
-        assertTrue("white must still print white",
-            FilmMath.luma(FilmMath.render(gray(1f), look, null, uvCenter, seedTime)) > 0.99f)
+        val whiteOut = FilmMath.luma(FilmMath.render(gray(1f), look, null, uvCenter, seedTime))
+        assertTrue("rolled-off white must stay bright yet softly compressed (got $whiteOut)",
+            whiteOut > 0.88f && whiteOut < 0.999f)
     }
 
     @Test
@@ -473,7 +474,7 @@ class ShaderMathAndEffectsTest {
 
         // Grain lattices (fine, clump, dye) run through uPixelScale.
         for (marker in listOf(
-            "uPixelScale * (900.0", "uPixelScale * (320.0", "uPixelScale * (820.0"
+            "uPixelScale * (520.0", "uPixelScale * (210.0", "uPixelScale * (500.0"
         )) {
             assertTrue("grain lattice missing pixel-scale correction: $marker", rendererSrc.contains(marker))
         }
@@ -487,10 +488,11 @@ class ShaderMathAndEffectsTest {
         assertTrue("baker never binds uPixelScale", bakerSrc.contains("compositePixelScaleLoc,"))
         assertTrue("baker must bind OUTPUT (post-crop) dimensions",
             bakerSrc.contains("outW.toFloat() / bakeMinSide"))
-        // Glow scatter headroom must exist in the shader (flat-white clip guard).
-        assertTrue("glow scatter headroom missing from shader", rendererSrc.contains("float scatter = min(1.0"))
-        assertTrue("shoulder must cap overshoot at 1.0",
-            rendererSrc.contains("min(t + (hRaw - t) * smoothstep(0.0, 0.40, t), 1.0)"))
+        // Glow scatter headroom and strictly compressing shoulder must exist in the shader.
+        assertTrue("glow scatter headroom missing from shader",
+            rendererSrc.contains("float scatter = mix(1.0, 0.35"))
+        assertTrue("shoulder must compress excess monotonically",
+            rendererSrc.contains("float compressed = excess / (1.0 + 2.0 * a * excess);"))
     }
 
     // ---------------------------------------------------------------

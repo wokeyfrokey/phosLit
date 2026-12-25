@@ -172,8 +172,7 @@ class UiOverlayCollisionTest {
 
     @Test
     fun segmentedTabsNeverWrapTheirCaptions() {
-        for (id in listOf("tabTone", "tabFilm", "tabOptics",
-            "segCube", "segCurve", "segColor", "segHsl")) {
+        for (id in listOf("tabLut", "tabLight", "tabCurve", "tabColor", "tabEffects")) {
             val e = element(id)
             assertTrue("@$id must stay single-line", e.contains("android:maxLines=\"1\""))
             assertTrue("@$id must share its row by weight (even spacing)",
@@ -202,12 +201,14 @@ class UiOverlayCollisionTest {
         val pools = layout.split("<androidx.core.widget.NestedScrollView")
             .drop(1)
             .map { it.substringBefore(">") }
-        assertTrue("expected the three editor scroll pools", pools.size >= 3)
+        assertTrue("expected the five editor scroll pools", pools.size == 5)
         for (pool in pools) {
             val pad = Regex("""paddingBottom="(\d+)dp"""").find(pool)
                 ?.groupValues?.get(1)?.toIntOrNull() ?: 0
             assertTrue("scroll pool must pad >=16dp so open drawers clear the nav inset",
                 pad >= 16)
+            assertTrue("scroll pool must set clipToPadding=false",
+                pool.contains("android:clipToPadding=\"false\""))
         }
     }
 
@@ -220,8 +221,8 @@ class UiOverlayCollisionTest {
         val calls = Regex("""expandTouch\((\w+),\s*(\d+),\s*(\d+)\)""").findAll(section)
             .toList()
         assertTrue("floating chrome must declare touch padding", calls.size >= 10)
-        val rows = setOf("btnToggleSplit", "btnHoldOriginal", "tabTone", "tabFilm",
-            "tabOptics", "segCube", "segCurve", "segColor", "segHsl", "btnResetCurve",
+        val rows = setOf("btnToggleSplit", "btnHoldOriginal", "tabLut", "tabLight",
+            "tabCurve", "tabColor", "tabEffects", "btnResetCurve",
             "tabCurveLuma", "tabCurveRed", "tabCurveGreen", "tabCurveBlue")
         for (call in calls) {
             val (name, growW, growH) = call.destructured

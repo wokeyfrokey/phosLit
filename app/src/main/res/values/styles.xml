@@ -80,4 +80,19 @@
         <item name="tickColorInactive">#00000000</item>
     </style>
 
+    <!-- Compact uppercase sub-section header inside scrollable editor tabs. -->
+    <style name="ParamSectionHeader" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">14dp</item>
+        <item name="android:layout_marginBottom">2dp</item>
+        <item name="android:paddingStart">2dp</item>
+        <item name="android:fontFamily">monospace</item>
+        <item name="android:letterSpacing">0.10</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:textColor">@color/phos_text_muted</item>
+        <item name="android:textSize">10sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
 </resources>

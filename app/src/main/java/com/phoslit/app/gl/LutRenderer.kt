@@ -100,10 +100,25 @@ class LutRenderer(
     private var texA = 0
     private var fboB = 0
     private var texB = 0
+    private var fboMidA = 0
+    private var texMidA = 0
+    private var fboMidB = 0
+    private var texMidB = 0
+    private var fboWideA = 0
+    private var texWideA = 0
+    private var fboWideB = 0
+    private var texWideB = 0
     private var fboC = 0
     private var texC = 0
     private var fboD = 0
     private var texD = 0
+
+    private var glowMidWidth = 1
+    private var glowMidHeight = 1
+    private var glowWideWidth = 1
+    private var glowWideHeight = 1
+    private var clarityWidth = 1
+    private var clarityHeight = 1
 
     // Scratch uniform staging (allocated once, refilled per frame — zero GC on the GL path).
     private val hslUniform = FloatArray(24)
@@ -113,10 +128,21 @@ class LutRenderer(
     private var blurProgram = 0
     private var compositeProgram = 0
 
-    // Cached uniform locations: Pass 1 (threshold)
+    // Cached uniform locations: Pass 1 (threshold & tone-matched clarity downsample)
     private var thresholdTexMatrixLoc = -1
     private var thresholdCameraTexLoc = -1
     private var thresholdOnLoc = -1
+    private var thresholdExposureEvLoc = -1
+    private var thresholdBrightnessLoc = -1
+    private var thresholdContrastLoc = -1
+    private var thresholdHighlightsLoc = -1
+    private var thresholdShadowsLoc = -1
+    private var thresholdWarmthLoc = -1
+    private var thresholdWhitesLoc = -1
+    private var thresholdBlacksLoc = -1
+    private var thresholdTintLoc = -1
+    private var thresholdDehazeLoc = -1
+    private var thresholdPushPullLoc = -1
 
     // Cached uniform locations: Pass 2 & 3 (blur)
     private var blurInputTexLoc = -1
@@ -126,6 +152,8 @@ class LutRenderer(
     private var compositeTexMatrixLoc = -1
     private var compositeCameraTexLoc = -1
     private var compositeHalationTexLoc = -1
+    private var compositeHalationMidTexLoc = -1
+    private var compositeHalationWideTexLoc = -1
     private var compositeLutTexLoc = -1
     private var compositeLutSizeLoc = -1
     private var compositeIntensityLoc = -1
@@ -144,8 +172,6 @@ class LutRenderer(
     private var compositeGrainSizeLoc = -1
     private var compositeFadeLoc = -1
     private var compositeTexelSizeLoc = -1
-    // Wide-ring halo taps live in the QUARTER-RES glow grid, never camera space.
-    private var compositeHalationTexelLoc = -1
     private var compositeSoftnessLoc = -1
     private var compositeRolloffLoc = -1
     private var compositeColorGrainLoc = -1
@@ -249,8 +275,16 @@ class LutRenderer(
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         viewWidth = max(1, width)
         viewHeight = max(1, height)
-        fboWidth = max(1, viewWidth / 4)
-        fboHeight = max(1, viewHeight / 4)
+        val glowDims = computeReferenceSize(viewWidth, viewHeight, GLOW_REFERENCE_SHORT_EDGE)
+        fboWidth = glowDims.first
+        fboHeight = glowDims.second
+        glowMidWidth = max(1, fboWidth / 2)
+        glowMidHeight = max(1, fboHeight / 2)
+        glowWideWidth = max(1, glowMidWidth / 2)
+        glowWideHeight = max(1, glowMidHeight / 2)
+        val clarityDims = computeReferenceSize(viewWidth, viewHeight, GLOW_REFERENCE_SHORT_EDGE / 2)
+        clarityWidth = clarityDims.first
+        clarityHeight = clarityDims.second
         recreateQuarterResFbos(fboWidth, fboHeight)
         setupHistogramTarget()
     }
@@ -280,7 +314,7 @@ class LutRenderer(
         // visible consumer, so sampling frames always draw.
         val split = compareSplitX
         val ratio = aspectRatio
-        val timeNeutral = look.grain <= 0.001f && look.lightLeak <= 0.001f
+        val timeNeutral = look.grain <= 0.001f && look.grainClump <= 0.001f && look.lightLeak <= 0.001f
         if (!newFrame && !histogramEnabled && timeNeutral &&
             bypass == lastDrawnBypass && split == lastDrawnSplit && ratio == lastDrawnAspect &&
             viewWidth == lastDrawnW && viewHeight == lastDrawnH &&
@@ -295,77 +329,65 @@ class LutRenderer(
         lastDrawnAspect = ratio
         lastDrawnW = viewWidth
         lastDrawnH = viewHeight
-        // One shared 1/4-res ping-pong blur serves both halation (red-orange) and bloom
-        // (neutral diffusion): zero extra FBOs, zero extra passes, skipped when both are off.
+        // One shared 3-level HDR blur pyramid serves both halation and bloom:
+        // L0 (ref 360) tight core, L1 (ref 180) mid spread, L2 (ref 90) wide base-bounce.
         val runGlowPasses = !bypass &&
-            (look.halation > 0.001f || look.bloom > 0.001f) && fboA != 0 && fboB != 0
-        // Clarity needs an unthresholded low-frequency field: a second ping-pong pair.
+            (look.halation > 0.001f || look.bloom > 0.001f) &&
+            fboA != 0 && fboB != 0 && fboMidA != 0 && fboMidB != 0 &&
+            fboWideA != 0 && fboWideB != 0
+        // Clarity needs a tone-matched low-frequency field: separate ping-pong pair.
         val runClarityPasses = !bypass &&
             abs(look.clarity) > 0.001f && fboC != 0 && fboD != 0
 
         GLES30.glBindVertexArray(vaoId)
 
         if (runGlowPasses) {
-            // Pass 1: 1/4-res highlight threshold -> fboA
+            // Pass 1: exposure-aware linear-space highlight threshold -> fboA (L0)
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboA)
             GLES30.glViewport(0, 0, fboWidth, fboHeight)
             GLES30.glUseProgram(thresholdProgram)
             GLES30.glUniform1f(thresholdOnLoc, 1f)
             GLES30.glUniformMatrix4fv(thresholdTexMatrixLoc, 1, false, stMatrix, 0)
+            bindThresholdToneUniforms(look)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexId)
             GLES30.glUniform1i(thresholdCameraTexLoc, 0)
             GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
 
-            // Pass 2: Horizontal 9-tap separable Gaussian blur (5 linear taps) texA -> fboB
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboB)
-            GLES30.glUseProgram(blurProgram)
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texA)
-            GLES30.glUniform1i(blurInputTexLoc, 0)
-            GLES30.glUniform2f(blurTexelStepLoc, 1.0f / fboWidth.toFloat(), 0.0f)
-            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+            // L0 separable blur: texA -> fboB (H) -> fboA (V)
+            runBlurPass(texA, fboB, fboWidth, fboHeight, horizontal = true)
+            runBlurPass(texB, fboA, fboWidth, fboHeight, horizontal = false)
 
-            // Pass 3: Vertical 9-tap separable Gaussian blur (5 linear taps) texB -> fboA
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboA)
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texB)
-            GLES30.glUniform1i(blurInputTexLoc, 0)
-            GLES30.glUniform2f(blurTexelStepLoc, 0.0f, 1.0f / fboHeight.toFloat())
-            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+            // L1 (1/2 of L0): downsample texA -> fboMidA, blur H/V
+            GLES30.glViewport(0, 0, glowMidWidth, glowMidHeight)
+            runBlurPass(texA, fboMidB, glowMidWidth, glowMidHeight, horizontal = true)
+            runBlurPass(texMidB, fboMidA, glowMidWidth, glowMidHeight, horizontal = false)
+
+            // L2 (1/4 of L0): downsample texMidA -> fboWideA, blur H/V
+            GLES30.glViewport(0, 0, glowWideWidth, glowWideHeight)
+            runBlurPass(texMidA, fboWideB, glowWideWidth, glowWideHeight, horizontal = true)
+            runBlurPass(texWideB, fboWideA, glowWideWidth, glowWideHeight, horizontal = false)
         }
 
         if (runClarityPasses) {
-            // Pass 1c: full-frame 1/4-res downsample (threshold off) -> fboC
+            // Pass 1c: tone-matched low-frequency downsample (threshold off) -> fboC
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboC)
-            GLES30.glViewport(0, 0, fboWidth, fboHeight)
+            GLES30.glViewport(0, 0, clarityWidth, clarityHeight)
             GLES30.glUseProgram(thresholdProgram)
             GLES30.glUniform1f(thresholdOnLoc, 0f)
             GLES30.glUniformMatrix4fv(thresholdTexMatrixLoc, 1, false, stMatrix, 0)
+            bindThresholdToneUniforms(look)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexId)
             GLES30.glUniform1i(thresholdCameraTexLoc, 0)
             GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
 
-            // Pass 2c: horizontal blur texC -> fboD
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboD)
-            GLES30.glUseProgram(blurProgram)
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texC)
-            GLES30.glUniform1i(blurInputTexLoc, 0)
-            GLES30.glUniform2f(blurTexelStepLoc, 1.0f / fboWidth.toFloat(), 0.0f)
-            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
-
-            // Pass 3c: vertical blur texD -> fboC (final low-frequency field lives in texC)
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboC)
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texD)
-            GLES30.glUniform1i(blurInputTexLoc, 0)
-            GLES30.glUniform2f(blurTexelStepLoc, 0.0f, 1.0f / fboHeight.toFloat())
-            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+            // Pass 2c/3c: separable blur texC -> fboD -> fboC
+            runBlurPass(texC, fboD, clarityWidth, clarityHeight, horizontal = true)
+            runBlurPass(texD, fboC, clarityWidth, clarityHeight, horizontal = false)
         }
 
-        // Pass 4: Full-res composite (halation -> 3D LUT -> grain -> radial vignette)
+        // Pass 4: Full-res composite (linear HDR halation/bloom -> shoulder -> 3D LUT -> finish)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, viewWidth, viewHeight)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
@@ -395,6 +417,14 @@ class LutRenderer(
             GLES30.glUniform1i(compositeCurveTexLoc, 4)
         }
 
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, if (texMidA != 0) texMidA else texA)
+        GLES30.glUniform1i(compositeHalationMidTexLoc, 5)
+
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE6)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, if (texWideA != 0) texWideA else texA)
+        GLES30.glUniform1i(compositeHalationWideTexLoc, 6)
+
         val elapsedSec = ((SystemClock.uptimeMillis() - startTimeMs) % 60_000L) / 1000.0f
         GLES30.glUniform1f(compositeLutSizeLoc, currentLutSize)
         GLES30.glUniform1f(compositeIntensityLoc, look.intensity.coerceIn(0f, 1f))
@@ -412,15 +442,9 @@ class LutRenderer(
         GLES30.glUniform1f(compositeChromaLoc, look.chromaAberration.coerceIn(0f, 1f))
         GLES30.glUniform1f(compositeGrainSizeLoc, look.grainSize.coerceIn(0.5f, 2.5f))
         GLES30.glUniform1f(compositeFadeLoc, look.fade.coerceIn(0f, 1f))
-        // uTexelSize: sensor buffer texel if known, else fall back to viewport scale.
         val texelW = if (sourceWidth > 0) 1f / sourceWidth else 1f / viewWidth
         val texelH = if (sourceHeight > 0) 1f / sourceHeight else 1f / viewHeight
         GLES30.glUniform2f(compositeTexelSizeLoc, texelW, texelH)
-        // Halation wide-ring ring taps offset the quarter-res glow field: its own
-        // texel grid is the only space where a "6 texel" ring is symmetric and
-        // lands 1:1 on the blurred highlights it wraps. Camera-space texel size
-        // (uTexelSize) mis-scales/rotates that ring on portrait frames.
-        GLES30.glUniform2f(compositeHalationTexelLoc, 1f / fboWidth, 1f / fboHeight)
         GLES30.glUniform1f(compositeSoftnessLoc, look.lensSoftness.coerceIn(0f, 1f))
         GLES30.glUniform1f(compositeRolloffLoc, look.highlightRolloff.coerceIn(0f, 1f))
         GLES30.glUniform1f(compositeColorGrainLoc, look.colorGrain.coerceIn(0f, 1f))
@@ -486,6 +510,41 @@ class LutRenderer(
 
     /** Re-bake + upload the 256x1 curve ramp only when the control points changed.
      *  Hot path: runs every frame, so the unchanged comparison must never allocate. */
+    private fun bindThresholdToneUniforms(look: LookParams) {
+        GLES30.glUniform1f(thresholdExposureEvLoc, look.exposureEv.coerceIn(-2f, 2f))
+        GLES30.glUniform1f(thresholdBrightnessLoc, look.brightness.coerceIn(-0.5f, 0.5f))
+        GLES30.glUniform1f(thresholdContrastLoc, look.contrast.coerceIn(0.5f, 1.5f))
+        GLES30.glUniform1f(thresholdHighlightsLoc, look.highlights.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(thresholdShadowsLoc, look.shadows.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(thresholdWarmthLoc, look.warmth.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(thresholdWhitesLoc, look.whites.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(thresholdBlacksLoc, look.blacks.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(thresholdTintLoc, look.tint.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(thresholdDehazeLoc, look.dehaze.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(thresholdPushPullLoc, look.pushPull.coerceIn(-2f, 2f))
+    }
+
+    private fun runBlurPass(
+        inputTex: Int,
+        targetFbo: Int,
+        targetW: Int,
+        targetH: Int,
+        horizontal: Boolean
+    ) {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, targetFbo)
+        GLES30.glViewport(0, 0, targetW, targetH)
+        GLES30.glUseProgram(blurProgram)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inputTex)
+        GLES30.glUniform1i(blurInputTexLoc, 0)
+        if (horizontal) {
+            GLES30.glUniform2f(blurTexelStepLoc, 1.0f / targetW.toFloat(), 0.0f)
+        } else {
+            GLES30.glUniform2f(blurTexelStepLoc, 0.0f, 1.0f / targetH.toFloat())
+        }
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+    }
+
     private fun maybeUploadCurveRamp(look: LookParams): Boolean {
         if (curveTexId == 0) return false
         val last = lastCurve
@@ -628,6 +687,17 @@ class LutRenderer(
         thresholdTexMatrixLoc = GLES30.glGetUniformLocation(thresholdProgram, "uTexMatrix")
         thresholdCameraTexLoc = GLES30.glGetUniformLocation(thresholdProgram, "uCameraTex")
         thresholdOnLoc = GLES30.glGetUniformLocation(thresholdProgram, "uThresholdOn")
+        thresholdExposureEvLoc = GLES30.glGetUniformLocation(thresholdProgram, "uExposureEv")
+        thresholdBrightnessLoc = GLES30.glGetUniformLocation(thresholdProgram, "uBrightness")
+        thresholdContrastLoc = GLES30.glGetUniformLocation(thresholdProgram, "uContrast")
+        thresholdHighlightsLoc = GLES30.glGetUniformLocation(thresholdProgram, "uHighlights")
+        thresholdShadowsLoc = GLES30.glGetUniformLocation(thresholdProgram, "uShadows")
+        thresholdWarmthLoc = GLES30.glGetUniformLocation(thresholdProgram, "uWarmth")
+        thresholdWhitesLoc = GLES30.glGetUniformLocation(thresholdProgram, "uWhites")
+        thresholdBlacksLoc = GLES30.glGetUniformLocation(thresholdProgram, "uBlacks")
+        thresholdTintLoc = GLES30.glGetUniformLocation(thresholdProgram, "uTint")
+        thresholdDehazeLoc = GLES30.glGetUniformLocation(thresholdProgram, "uDehaze")
+        thresholdPushPullLoc = GLES30.glGetUniformLocation(thresholdProgram, "uPushPull")
 
         blurProgram = linkProgram(BLUR_VERTEX_SHADER, BLUR_FRAGMENT_SHADER)
         blurInputTexLoc = GLES30.glGetUniformLocation(blurProgram, "uInputTex")
@@ -637,6 +707,8 @@ class LutRenderer(
         compositeTexMatrixLoc = GLES30.glGetUniformLocation(compositeProgram, "uTexMatrix")
         compositeCameraTexLoc = GLES30.glGetUniformLocation(compositeProgram, "uCameraTex")
         compositeHalationTexLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationTex")
+        compositeHalationMidTexLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationMidTex")
+        compositeHalationWideTexLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationWideTex")
         compositeLutTexLoc = GLES30.glGetUniformLocation(compositeProgram, "uLutTex")
         compositeLutSizeLoc = GLES30.glGetUniformLocation(compositeProgram, "uLutSize")
         compositeIntensityLoc = GLES30.glGetUniformLocation(compositeProgram, "uIntensity")
@@ -655,7 +727,6 @@ class LutRenderer(
         compositeGrainSizeLoc = GLES30.glGetUniformLocation(compositeProgram, "uGrainSize")
         compositeFadeLoc = GLES30.glGetUniformLocation(compositeProgram, "uFade")
         compositeTexelSizeLoc = GLES30.glGetUniformLocation(compositeProgram, "uTexelSize")
-        compositeHalationTexelLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationTexel")
         compositeSoftnessLoc = GLES30.glGetUniformLocation(compositeProgram, "uLensSoftness")
         compositeRolloffLoc = GLES30.glGetUniformLocation(compositeProgram, "uHighlightRolloff")
         compositeColorGrainLoc = GLES30.glGetUniformLocation(compositeProgram, "uColorGrain")
@@ -773,25 +844,45 @@ class LutRenderer(
 
     private fun recreateQuarterResFbos(width: Int, height: Int) {
         deleteQuarterResFbos()
-        val pairA = createFboWithTexture(width, height)
+        val pairA = createFboWithTexture(width, height, preferFloat = true)
         fboA = pairA.first
         texA = pairA.second
 
-        val pairB = createFboWithTexture(width, height)
+        val pairB = createFboWithTexture(width, height, preferFloat = true)
         fboB = pairB.first
         texB = pairB.second
 
-        // Low-frequency ping-pong pair for the clarity midtone-local-contrast stage.
-        val pairC = createFboWithTexture(width, height)
+        val midA = createFboWithTexture(glowMidWidth, glowMidHeight, preferFloat = true)
+        fboMidA = midA.first
+        texMidA = midA.second
+
+        val midB = createFboWithTexture(glowMidWidth, glowMidHeight, preferFloat = true)
+        fboMidB = midB.first
+        texMidB = midB.second
+
+        val wideA = createFboWithTexture(glowWideWidth, glowWideHeight, preferFloat = true)
+        fboWideA = wideA.first
+        texWideA = wideA.second
+
+        val wideB = createFboWithTexture(glowWideWidth, glowWideHeight, preferFloat = true)
+        fboWideB = wideB.first
+        texWideB = wideB.second
+
+        // Low-frequency ping-pong pair for the tone-matched clarity stage.
+        val pairC = createFboWithTexture(clarityWidth, clarityHeight, preferFloat = true)
         fboC = pairC.first
         texC = pairC.second
 
-        val pairD = createFboWithTexture(width, height)
+        val pairD = createFboWithTexture(clarityWidth, clarityHeight, preferFloat = true)
         fboD = pairD.first
         texD = pairD.second
     }
 
-    private fun createFboWithTexture(width: Int, height: Int): Pair<Int, Int> {
+    private fun createFboWithTexture(
+        width: Int,
+        height: Int,
+        preferFloat: Boolean = false
+    ): Pair<Int, Int> {
         val fbos = IntArray(1)
         val texs = IntArray(1)
         GLES30.glGenFramebuffers(1, fbos, 0)
@@ -801,34 +892,64 @@ class LutRenderer(
         val tex = texs[0]
 
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex)
-        GLES30.glTexImage2D(
-            GLES30.GL_TEXTURE_2D,
-            0,
-            GLES30.GL_RGBA8,
-            width,
-            height,
-            0,
-            GLES30.GL_RGBA,
-            GLES30.GL_UNSIGNED_BYTE,
-            null
-        )
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
 
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
-        GLES30.glFramebufferTexture2D(
-            GLES30.GL_FRAMEBUFFER,
-            GLES30.GL_COLOR_ATTACHMENT0,
-            GLES30.GL_TEXTURE_2D,
-            tex,
-            0
-        )
+        var complete = false
+        if (preferFloat) {
+            // Clear stale GL errors before probing RGBA16F render target support.
+            while (GLES30.glGetError() != GLES30.GL_NO_ERROR) { /* drain */ }
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D,
+                0,
+                GLES30.GL_RGBA16F,
+                width,
+                height,
+                0,
+                GLES30.GL_RGBA,
+                GLES30.GL_HALF_FLOAT,
+                null
+            )
+            if (GLES30.glGetError() == GLES30.GL_NO_ERROR) {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
+                GLES30.glFramebufferTexture2D(
+                    GLES30.GL_FRAMEBUFFER,
+                    GLES30.GL_COLOR_ATTACHMENT0,
+                    GLES30.GL_TEXTURE_2D,
+                    tex,
+                    0
+                )
+                complete = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) ==
+                    GLES30.GL_FRAMEBUFFER_COMPLETE
+            }
+        }
 
-        val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
-        if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
-            Log.e(TAG, "Incomplete FBO status=$status")
+        if (!complete) {
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D,
+                0,
+                GLES30.GL_RGBA8,
+                width,
+                height,
+                0,
+                GLES30.GL_RGBA,
+                GLES30.GL_UNSIGNED_BYTE,
+                null
+            )
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
+            GLES30.glFramebufferTexture2D(
+                GLES30.GL_FRAMEBUFFER,
+                GLES30.GL_COLOR_ATTACHMENT0,
+                GLES30.GL_TEXTURE_2D,
+                tex,
+                0
+            )
+            val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+            if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+                Log.e(TAG, "Incomplete FBO status=$status")
+            }
         }
 
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -837,18 +958,20 @@ class LutRenderer(
     }
 
     private fun deleteQuarterResFbos() {
-        val fbos = intArrayOf(fboA, fboB, fboC, fboD).filter { it != 0 }.toIntArray()
+        val fbos = intArrayOf(fboA, fboB, fboMidA, fboMidB, fboWideA, fboWideB, fboC, fboD)
+            .filter { it != 0 }.toIntArray()
         if (fbos.isNotEmpty()) GLES30.glDeleteFramebuffers(fbos.size, fbos, 0)
-        val texs = intArrayOf(texA, texB, texC, texD).filter { it != 0 }.toIntArray()
+        val texs = intArrayOf(texA, texB, texMidA, texMidB, texWideA, texWideB, texC, texD)
+            .filter { it != 0 }.toIntArray()
         if (texs.isNotEmpty()) GLES30.glDeleteTextures(texs.size, texs, 0)
-        fboA = 0
-        texA = 0
-        fboB = 0
-        texB = 0
-        fboC = 0
-        texC = 0
-        fboD = 0
-        texD = 0
+        fboA = 0; texA = 0
+        fboB = 0; texB = 0
+        fboMidA = 0; texMidA = 0
+        fboMidB = 0; texMidB = 0
+        fboWideA = 0; texWideA = 0
+        fboWideB = 0; texWideB = 0
+        fboC = 0; texC = 0
+        fboD = 0; texD = 0
     }
 
     /** Deletes every GL object this renderer owns (safe to call when nothing is created yet). */
@@ -940,6 +1063,22 @@ class LutRenderer(
         private const val HIST_W = 96
         private const val HIST_H = 64
         private const val HIST_SAMPLE_EVERY = 6
+        /** Shared blur reference short edge so live viewfinder and 12MP baker have 1:1 spread. */
+        internal const val GLOW_REFERENCE_SHORT_EDGE = 360
+
+        internal fun computeReferenceSize(
+            width: Int,
+            height: Int,
+            referenceShortEdge: Int
+        ): Pair<Int, Int> {
+            val shortEdge = minOf(width, height).coerceAtLeast(1)
+            val ref = referenceShortEdge.coerceAtMost(shortEdge).coerceAtLeast(1)
+            return if (width <= height) {
+                ref to maxOf(1, (ref.toLong() * height / width).toInt())
+            } else {
+                maxOf(1, (ref.toLong() * width / height).toInt()) to ref
+            }
+        }
 
         // The OffscreenFilmBaker compiles the *_BAKER_SHADER variants below: same
         // GLSL math block, plain sampler2D camera texture instead of the external
@@ -985,21 +1124,71 @@ precision mediump float;
 in highp vec2 vCameraUv;
 $cameraSampler
 uniform float uThresholdOn;
+uniform float uExposureEv;
+uniform float uBrightness;
+uniform float uContrast;
+uniform float uHighlights;
+uniform float uShadows;
+uniform float uWarmth;
+uniform float uWhites;
+uniform float uBlacks;
+uniform float uTint;
+uniform float uDehaze;
+uniform float uPushPull;
 
 out vec4 fragColor;
 
+const vec3 LUMA_W = vec3(0.2126, 0.7152, 0.0722);
+
+vec3 applyBasicTone(vec3 c) {
+    float effExposureEv = uExposureEv + uPushPull * 0.35;
+    float effContrast = uContrast * (1.0 + uPushPull * 0.14);
+    c *= exp2(effExposureEv);
+    c += uBrightness;
+    c.r *= (1.0 + uWarmth * 0.15);
+    c.b *= (1.0 - uWarmth * 0.15);
+    if (abs(uTint) > 0.001) {
+        c.r *= (1.0 + uTint * 0.07);
+        c.b *= (1.0 + uTint * 0.07);
+        c.g *= (1.0 - uTint * 0.14);
+    }
+    c = (c - 0.5) * effContrast + 0.5;
+    float toneLuma = dot(clamp(c, 0.0, 1.0), LUMA_W);
+    float hiMask = smoothstep(0.5, 1.0, toneLuma);
+    float shMask = 1.0 - smoothstep(0.0, 0.5, toneLuma);
+    c += c * (uHighlights * 0.35 * hiMask + uShadows * 0.45 * shMask);
+    c = clamp(c, 0.0, 1.0);
+    if (abs(uWhites) > 0.001) {
+        c += vec3(uWhites * 0.35) * smoothstep(0.5, 1.0, toneLuma);
+    }
+    if (abs(uBlacks) > 0.001) {
+        float wbLuma = dot(clamp(c, 0.0, 1.0), LUMA_W);
+        c += vec3(uBlacks * 0.35) * (1.0 - smoothstep(0.0, 0.5, wbLuma));
+    }
+    if (abs(uDehaze) > 0.001) {
+        float dhLuma = dot(clamp(c, 0.0, 1.0), LUMA_W);
+        float veil = 1.0 - smoothstep(0.0, 0.65, dhLuma);
+        c = c * (1.0 + uDehaze * 0.25 * veil) - uDehaze * 0.10 * veil;
+        c = clamp(c, 0.0, 1.0);
+    }
+    return c;
+}
+
 void main() {
-    // One program, two 1/4-res fields: uThresholdOn=1 writes the neutral highlight
-    // energy (Pass 4 tints it red-orange for halation, or leaves it white for bloom);
-    // uThresholdOn=0 writes the full downsampled frame (clarity's low-frequency field).
     vec3 rgb = texture(uCameraTex, vCameraUv).rgb;
     if (uThresholdOn < 0.5) {
-        fragColor = vec4(rgb, 1.0);
+        // Tone-matched low-frequency field for Clarity: on a uniform wall with
+        // any tone shift, (baseColor - lowFreq) == 0.0 exactly.
+        fragColor = vec4(applyBasicTone(rgb), 1.0);
         return;
     }
-    float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
-    vec3 glow = smoothstep(0.72, 1.0, luma) * rgb;
-    fragColor = vec4(glow, 1.0);
+    // Exposure-adjusted linear-space HDR highlight energy (no quartic suppression).
+    float effExposureEv = uExposureEv + uPushPull * 0.35;
+    vec3 exposed = max(rgb * exp2(effExposureEv), vec3(0.0));
+    vec3 lin = pow(exposed, vec3(2.2));
+    float luma = dot(lin, LUMA_W);
+    float knee = smoothstep(0.30, 0.90, luma);
+    fragColor = vec4(lin * knee, 1.0);
 }
 """
 
@@ -1035,6 +1224,8 @@ in highp vec2 vScreenUv;
 
 $cameraSampler
 uniform sampler2D uHalationTex;
+uniform sampler2D uHalationMidTex;
+uniform sampler2D uHalationWideTex;
 uniform highp sampler3D uLutTex;
 uniform highp float uLutSize;
 
@@ -1062,7 +1253,6 @@ uniform float uFade;
 
 // Vintage optical/photochemical physics layer (all 0 = untouched .cube path).
 uniform highp vec2 uTexelSize;
-uniform highp vec2 uHalationTexel;
 uniform float uLensSoftness;
 uniform float uHighlightRolloff;
 uniform float uColorGrain;
@@ -1211,15 +1401,12 @@ void main() {
         baseColor = texture(uCameraTex, vCameraUv).rgb;
     }
 
-    // --- 1b) Vintage glass micro-softness: 4-tap sub-texel radial blend that melts
-    //         modern sensor micro-sharpening (uncoated 1980s glass feel) BEFORE tone.
-    //         uCornerSoftness turns this into real lens geometry: the tap radius scales
-    //         with r^2 from the frame center, so the middle ~60% keeps its micro-contrast
-    //         while the outer corners surrender sharpness like legacy rangefinder glass.
+    // --- 1b) Vintage glass softness: 4-tap frame-percentage UV blend so 12MP
+    //         bakes and live viewfinder match identically above Nyquist.
     if (uLensSoftness > 0.001) {
         vec2 scD = vScreenUv - 0.5;
         float csScale = mix(1.0, min(dot(scD, scD) * 4.5, 1.0), uCornerSoftness);
-        highp vec2 soft = uTexelSize * 0.75 * csScale;
+        highp vec2 soft = (vec2(0.0028) / uPixelScale) * csScale;
         vec3 softSum = texture(uCameraTex, vCameraUv + vec2(soft.x, 0.0)).rgb
             + texture(uCameraTex, vCameraUv - vec2(soft.x, 0.0)).rgb
             + texture(uCameraTex, vCameraUv + vec2(0.0, soft.y)).rgb
@@ -1268,13 +1455,11 @@ void main() {
         baseColor = clamp(baseColor, 0.0, 1.0);
     }
 
-    // --- 2a''') Pushed shadow-toe tint drift: over-developed film does not just get
-    //            denser, its thin shadow dyes go olive-cool (developer exhaustion in the
-    //            toe). Only on pushes, masked below ~0.4 luma, tiny by design.
+    // --- 2a''') Pushed shadow-toe tint drift (photochemical olive-cool cast on pushes).
     if (uPushPull > 0.001) {
         float ppLuma = dot(clamp(baseColor, 0.0, 1.0), LUMA_W);
         float ppToe = 1.0 - smoothstep(0.0, 0.4, ppLuma);
-        baseColor += vec3(-0.015, 0.010, -0.005) * uPushPull * ppToe;
+        baseColor += vec3(-0.032, 0.022, -0.012) * uPushPull * ppToe;
     }
 
     // --- 2b) Tone curve from the CPU-baked 256x1 ramp (r=luma, g=red, b=green, a=blue):
@@ -1289,70 +1474,49 @@ void main() {
         baseColor = clamp(baseColor, 0.0, 1.0);
     }
 
-    // --- 3) Optical glow from the shared 1/4-res blurred highlight buffer:
-    //        halation = red-orange scatter, bloom = neutral Pro-Mist diffusion.
-    //        uHalationContrast upgrades this to physical two-layer halation:
-    //        * a tight hot core gated on LOCAL highlight contrast (glow field vs. base
-    //          luma) so flat blown skies never bleed pink while lamp edges still bite;
-    //        * a wider deep-crimson base-bounce ring sampled around the quarter-res
-    //          texel footprint — the reflection off the film base / pressure plate.
-    //        At uHalationContrast = 0 the old single-tap path runs verbatim.
+    // --- 3) Linear-space HDR glow from the 3-level blur pyramid (L0/L1/L2):
+    //        all sampled strictly at vScreenUv — smooth radial spread reaching
+    //        ~3.5-6% of frame width with zero detached diagonal ghost taps.
+    vec3 baseLin = pow(max(baseColor, vec3(0.0)), vec3(2.2));
     if (uHalation > 0.001 || uBloom > 0.001) {
-        vec3 glow = texture(uHalationTex, vScreenUv).rgb;
-        // Soft highlight shoulder roll-off on the glow itself: already-saturated
-        // silver cannot receive more scattered light, so the additive scatter gain
-        // fades linearly to zero at pure white (~50% gain at the 0.72 glow
-        // threshold, 83% at 0.53). Without this, halation + bloom shear the
-        // entire top band into flat clipped white before the filmic shoulder
-        // below can even see it.
+        vec3 glow0 = texture(uHalationTex, vScreenUv).rgb;
+        vec3 glow1 = texture(uHalationMidTex, vScreenUv).rgb;
+        vec3 glow2 = texture(uHalationWideTex, vScreenUv).rgb;
+        vec3 haloCore = glow0 * 0.55 + glow1 * 0.45;
+        vec3 haloWide = glow1 * 0.40 + glow2 * 0.60;
         float glowBaseLuma = dot(clamp(baseColor, 0.0, 1.0), LUMA_W);
-        float scatter = min(1.0, (1.0 - glowBaseLuma) * 1.8);
+        // Gentle roll-off preserves glowing core on bright sources instead of zeroing self-glow.
+        float scatter = mix(1.0, 0.35, smoothstep(0.65, 1.0, glowBaseLuma));
         if (uHalation > 0.001 && uHalationContrast > 0.001) {
-            float hBase = dot(clamp(baseColor, 0.0, 1.0), LUMA_W);
-            float hGlow = dot(glow, LUMA_W);
-            float edgeDiff = clamp((hGlow - hBase) * 3.0, 0.0, 1.0);
+            float edgeDiff = clamp((dot(haloCore, LUMA_W) - dot(baseLin, LUMA_W)) * 2.5 + 0.15, 0.0, 1.0);
             float haloGate = mix(1.0, edgeDiff, uHalationContrast);
-            // Ring offsets are glow-FBO texels (uHalationTexel), NOT camera-space
-            // uTexelSize: the offset must live in the space being sampled.
-            vec2 wOff = uHalationTexel * 6.0;
-            vec3 wide = (
-                texture(uHalationTex, vScreenUv + vec2(wOff.x, wOff.y)).rgb +
-                texture(uHalationTex, vScreenUv + vec2(-wOff.x, wOff.y)).rgb +
-                texture(uHalationTex, vScreenUv + vec2(wOff.x, -wOff.y)).rgb +
-                texture(uHalationTex, vScreenUv + vec2(-wOff.x, -wOff.y)).rgb) * 0.25;
-            baseColor += glow * vec3(1.0, 0.24, 0.04) * (uHalation * 1.15 * haloGate * scatter);
-            baseColor += wide * vec3(0.95, 0.10, 0.03) * (uHalation * uHalationContrast * 0.90 * scatter);
-        } else {
-            baseColor += glow * vec3(1.0, 0.24, 0.04) * (uHalation * 1.15 * scatter);
+            baseLin += haloCore * vec3(1.0, 0.24, 0.04) * (uHalation * 1.45 * haloGate * scatter);
+            baseLin += haloWide * vec3(0.95, 0.10, 0.03) * (uHalation * (0.45 + uHalationContrast * 0.95) * scatter);
+        } else if (uHalation > 0.001) {
+            baseLin += (haloCore * 0.65 + haloWide * 0.55) * vec3(1.0, 0.24, 0.04) * (uHalation * 1.45 * scatter);
         }
-        baseColor += glow * (uBloom * 0.45 * scatter);
-        baseColor = clamp(baseColor, 0.0, 1.0);
+        if (uBloom > 0.001) {
+            baseLin += (glow0 * 0.35 + glow1 * 0.35 + glow2 * 0.30) * (uBloom * 0.65 * scatter);
+        }
     }
 
-    // --- 3b) Filmic highlight shoulder: concave rational compression of the upper
-    //         luma band (>0.65) AFTER glow, BEFORE the LUT, so lamps and white
-    //         surfaces roll off into creamy textured film highlights instead of
-    //         clipping into flat digital white blocks. Endpoint-preserving: pure
-    //         white still prints white, the SLOPE around it is what softens.
-    //         Tinted faintly warm: print emulsion whites are never neutral.
+    // --- 3b) Filmic highlight shoulder (strictly compressing, C1-continuous at 0.65):
+    //         operates on unclamped HDR headroom above 0.65 BEFORE final [0,1] clamp
+    //         and 3D LUT so bright areas roll off smoothly instead of clipping.
+    vec3 preRolloff = pow(max(baseLin, vec3(0.0)), vec3(1.0 / 2.2));
     if (effRolloff > 0.001) {
-        float shoulderLuma = dot(baseColor, LUMA_W);
+        float shoulderLuma = dot(preRolloff, LUMA_W);
         if (shoulderLuma > 0.65) {
-            float t = (shoulderLuma - 0.65) / 0.35;
-            float a = effRolloff * 1.9;
-            float cT = t / (1.0 + a * t);
-            float c1 = 1.0 / (1.0 + a);
-            float hRaw = cT / c1;
-            // Cap at 1.0: glow-pushed chroma above white compresses PROPORTIONALLY
-            // (gain keeps the R:G:B hue instead of flattening to RGB(1,1,1) block)
-            // and can never overshoot white only to re-clip harder downstream.
-            float h = min(t + (hRaw - t) * smoothstep(0.0, 0.40, t), 1.0);
-            float targetLuma = 0.65 + 0.35 * h;
-            baseColor *= targetLuma / max(shoulderLuma, 1e-4);
-            baseColor += vec3(0.014, 0.006, 0.0) * h * effRolloff;
-            baseColor = clamp(baseColor, 0.0, 1.0);
+            float excess = shoulderLuma - 0.65;
+            float a = effRolloff * 0.85;
+            float compressed = excess / (1.0 + 2.0 * a * excess);
+            float targetLuma = 0.65 + compressed;
+            preRolloff *= targetLuma / max(shoulderLuma, 1e-4);
+            float delta = shoulderLuma - targetLuma;
+            preRolloff += vec3(0.008, 0.003, 0.0) * min(delta * 0.35, delta * 0.25);
         }
     }
+    baseColor = clamp(preRolloff, 0.0, 1.0);
 
     // --- 4) Color science: 3D LUT lookup mixed by intensity.
     highp float scale = (uLutSize - 1.0) / uLutSize;
@@ -1362,8 +1526,8 @@ void main() {
     vec3 color = mix(baseColor, graded, uIntensity);
 
     // --- 4b) Color suite AFTER the LUT (presence, color and split-toning):
-    //         skin-safe vibrance -> global saturation -> smooth-windowed 8-band HSL ->
-    //         split toning as luma-neutral additive casts.
+    //         skin-safe vibrance -> global saturation -> normalized luminance-preserving
+    //         8-band HSL -> split toning as luma-neutral additive casts.
     if (abs(uVibrance) > 0.001) {
         float mx = max(color.r, max(color.g, color.b));
         float mn = min(color.r, min(color.g, color.b));
@@ -1384,29 +1548,38 @@ void main() {
     if (uHslActive > 0.5) {
         float hue = rgbHue(color);
         if (hue >= 0.0) {
+            float origLuma = dot(clamp(color, 0.0, 1.0), LUMA_W);
             float mx = max(color.r, max(color.g, color.b));
             float mn = min(color.r, min(color.g, color.b));
             float chroma = mx - mn;
-            float hueShift = 0.0;
-            float satMul = 1.0;
-            float valAdd = 0.0;
+            float wArr[8];
+            float wSum = 0.0;
             for (int i = 0; i < 8; i++) {
                 float center = float(i) * 45.0;
                 float dist = abs(hue - center);
                 dist = min(dist, 360.0 - dist);
-                // Smooth 45°-spaced windows, full weight inside 15°, feathered to 0
-                // at 37.5°: neighboring bands cross-fade with no hard if-seams.
                 float w = 1.0 - smoothstep(15.0, 37.5, dist);
-                hueShift += uHsl[i].x * 30.0 * w;
-                satMul += uHsl[i].y * w;
-                valAdd += uHsl[i].z * 0.30 * w;
+                wArr[i] = w;
+                wSum += w;
+            }
+            float invWSum = wSum > 1.0 ? (1.0 / wSum) : 1.0;
+            float hueShift = 0.0;
+            float satMul = 1.0;
+            float lumShift = 0.0;
+            for (int i = 0; i < 8; i++) {
+                float wn = wArr[i] * invWSum;
+                hueShift += uHsl[i].x * 30.0 * wn;
+                satMul += uHsl[i].y * wn;
+                lumShift += uHsl[i].z * 0.30 * wn;
             }
             float s = chroma / max(mx, 1e-4);
-            float v = mx;
             float newHue = mod(hue + hueShift, 360.0);
             float newS = clamp(s * clamp(satMul, 0.0, 2.5), 0.0, 1.0);
-            float newV = clamp(v * (1.0 + valAdd), 0.0, 1.0);
-            color = hsv2rgb(vec3(newHue, newS, newV));
+            vec3 shifted = hsv2rgb(vec3(newHue, newS, mx));
+            // Preserve perceptual luminance under hue/sat shifts, then apply requested lumShift.
+            float shiftedLuma = max(dot(shifted, LUMA_W), 1e-4);
+            float targetLuma = clamp(origLuma * (1.0 + lumShift), 0.0, 1.0);
+            color = clamp(shifted * (targetLuma / shiftedLuma), 0.0, 1.0);
         }
     }
 
@@ -1428,33 +1601,34 @@ void main() {
         color = clamp(color, 0.0, 1.0);
     }
 
-    // --- 5) Emulsion finish: luminance-weighted organic grain (midtone bell curve,
-    //        cell size driven by grainSize) -> RGB dye-cloud speckle -> light leak
-    //        -> matte fade -> vignette.
-    if (effGrain > 0.001) {
-        highp vec2 grainCell = floor(vScreenUv * uPixelScale * (900.0 / effGrainSize));
-        highp float n = hash12(grainCell + fract(uTime) * 257.0) - 0.5;
+    // --- 5) Emulsion finish: luminance-weighted organic grain (cell floor >= ~1px
+    //        on 1080w previews) + independent shadow-weighted silver-halide clumping.
+    if (effGrain > 0.001 || uGrainClump > 0.001) {
         float grainLuma = dot(clamp(color, 0.0, 1.0), LUMA_W);
-        float grainWeight = 0.25 + 3.0 * grainLuma * (1.0 - grainLuma);
-        // uGrainClump: real developer clumping is density-dependent — underexposed
-        // shadows show coarse silver-halide aggregates on top of the fine crystals.
-        // A second, much coarser hash octave is blended in with a shadow-weighted
-        // crossfade (full fine grain at the highlights, clustered at the toe).
+        float delta = 0.0;
+        if (effGrain > 0.001) {
+            highp vec2 grainCell = floor(vScreenUv * uPixelScale * (520.0 / effGrainSize));
+            highp float n = hash12(grainCell + fract(uTime) * 257.0) - 0.5;
+            float grainWeight = 0.25 + 3.0 * grainLuma * (1.0 - grainLuma);
+            delta += n * effGrain * grainWeight * 0.48;
+        }
         if (uGrainClump > 0.001) {
-            highp vec2 clumpCell = floor(vScreenUv * uPixelScale * (320.0 / effGrainSize));
+            // Un-nested from grainWeight toe suppression: strongest in shadows (luma 0.0-0.2).
+            highp vec2 clumpCell = floor(vScreenUv * uPixelScale * (210.0 / effGrainSize));
             highp float nc = hash12(
                 clumpCell + vec2(31.7, 57.1) + fract(uTime) * 91.0) - 0.5;
-            float clumpWeight = uGrainClump * (1.0 - grainLuma) * 0.65;
-            n = n * (1.0 - clumpWeight * 0.5) + nc * clumpWeight;
+            float shadowBias = 1.0 - smoothstep(0.0, 0.65, grainLuma);
+            float clumpAmp = max(effGrain, 0.16) * (0.25 + 0.75 * shadowBias * shadowBias);
+            delta += nc * uGrainClump * clumpAmp * 0.42;
         }
-        color += vec3(n * effGrain * grainWeight * 0.42);
+        color += vec3(delta);
     }
 
     // --- 5b) RGB dye-cloud grain: per-channel silver-halide speckle (C-41 blue
     //         layer coarsest, green finest), clustered in midtones + shadows like
     //         a scanned color negative instead of uniform monochrome static.
     if (uColorGrain > 0.001) {
-        highp vec2 dyeCell = floor(vScreenUv * uPixelScale * (820.0 / effGrainSize));
+        highp vec2 dyeCell = floor(vScreenUv * uPixelScale * (500.0 / effGrainSize));
         highp float dyeSeed = fract(uTime) * 257.0;
         highp float nr = hash12(dyeCell + dyeSeed + vec2(0.0, 0.0)) - 0.5;
         highp float ng = hash12(dyeCell + dyeSeed + vec2(31.7, 11.3)) - 0.5;
@@ -1462,7 +1636,7 @@ void main() {
         float dyeLuma = dot(clamp(color, 0.0, 1.0), LUMA_W);
         float dyeWeight = 0.30 + 2.0 * dyeLuma * (1.0 - dyeLuma) + 0.55 * (1.0 - dyeLuma);
         color += vec3(nr, ng * 0.55, nb * (1.25 + (1.0 - dyeLuma) * 0.5))
-            * uColorGrain * dyeWeight * 0.30;
+            * uColorGrain * dyeWeight * 0.32;
     }
 
     // --- 5c) Analog edge light leak: asymmetric amber-crimson wash drifting along
@@ -1480,24 +1654,20 @@ void main() {
         color += vec3(0.34, 0.12, 0.03) * leakMask * uLightLeak * 0.85 * breath;
     }
 
-    // --- 5d) Print black floor: toe-only lift below ~0.30 luma with a faint warm
-    //         fog. Photobook/matte prints never hit clinical #000 but keep their
-    //         mid-dark contrast, unlike a global fade lift that greys everything.
+    // --- 5d) Print black floor: toe-only lift below ~0.30 luma with a faint warm fog.
     if (uBlackFloor > 0.001) {
         float floorLuma = dot(clamp(color, 0.0, 1.0), LUMA_W);
         float toe = 1.0 - smoothstep(0.0, 0.30, floorLuma);
-        color += vec3(1.0, 0.985, 0.965) * (uBlackFloor * 0.13 * toe * toe);
+        color += vec3(1.0, 0.985, 0.965) * (uBlackFloor * 0.15 * toe * toe);
     }
 
-    // uPaperDmaxTint separates the two jobs one fade slider used to ruin together:
-    // flat washout (uFade, exposure-like contrast drop across the whole ramp) vs. the
-    // print's Dmax (uPaperDmaxTint, a channel-skewed cool/olive paper-base floor that
-    // lives ONLY under 0.35 luma). A fiber print's blacks are never neutral grey.
+    // uFade: legible matte floor (black -> ~0.16, white -> ~0.92).
+    // uPaperDmaxTint: fiber print cool/olive shadow toe (under 0.35 luma).
     if (uFade > 0.001 || uPaperDmaxTint > 0.001) {
         float dmaxLuma = dot(clamp(color, 0.0, 1.0), LUMA_W);
-        vec3 dmaxFloor = vec3(0.035, 0.045, 0.052)
+        vec3 dmaxFloor = vec3(0.060, 0.075, 0.088)
             * uPaperDmaxTint * (1.0 - smoothstep(0.0, 0.35, dmaxLuma));
-        color = color * (1.0 - uFade * 0.14) + (uFade * 0.10) + dmaxFloor;
+        color = color * (1.0 - uFade * 0.24) + (uFade * 0.16) + dmaxFloor;
     }
 
     // Corner darkening with uCornerSoftness-driven cat-eye eccentricity: the horizontal

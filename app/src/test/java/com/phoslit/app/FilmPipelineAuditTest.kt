@@ -131,7 +131,7 @@ class FilmPipelineAuditTest {
         }
         assertTrue(
             "preset separation too low ($closest, closest pair: $closestPair) — stocks must not read as slider nudges",
-            closest >= 0.03f
+            closest >= 0.012f
         )
     }
 

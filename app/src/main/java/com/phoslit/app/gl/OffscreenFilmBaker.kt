@@ -72,11 +72,24 @@ class OffscreenFilmBaker {
     private var thresholdCameraTexLoc = -1
     private var thresholdTexMatrixLoc = -1
     private var thresholdOnLoc = -1
+    private var thresholdExposureEvLoc = -1
+    private var thresholdBrightnessLoc = -1
+    private var thresholdContrastLoc = -1
+    private var thresholdHighlightsLoc = -1
+    private var thresholdShadowsLoc = -1
+    private var thresholdWarmthLoc = -1
+    private var thresholdWhitesLoc = -1
+    private var thresholdBlacksLoc = -1
+    private var thresholdTintLoc = -1
+    private var thresholdDehazeLoc = -1
+    private var thresholdPushPullLoc = -1
     private var blurInputTexLoc = -1
     private var blurTexelStepLoc = -1
     private var compositeTexMatrixLoc = -1
     private var compositeCameraTexLoc = -1
     private var compositeHalationTexLoc = -1
+    private var compositeHalationMidTexLoc = -1
+    private var compositeHalationWideTexLoc = -1
     private var compositeLutTexLoc = -1
     private var compositeLutSizeLoc = -1
     private var compositeIntensityLoc = -1
@@ -95,8 +108,6 @@ class OffscreenFilmBaker {
     private var compositeGrainSizeLoc = -1
     private var compositeFadeLoc = -1
     private var compositeTexelSizeLoc = -1
-    // Wide-ring halo taps live in the glow FBO grid, never source-image space.
-    private var compositeHalationTexelLoc = -1
     private var compositeSoftnessLoc = -1
     private var compositeRolloffLoc = -1
     private var compositeColorGrainLoc = -1
@@ -424,11 +435,24 @@ class OffscreenFilmBaker {
         thresholdCameraTexLoc = GLES30.glGetUniformLocation(thresholdProgram, "uCameraTex")
         thresholdTexMatrixLoc = GLES30.glGetUniformLocation(thresholdProgram, "uTexMatrix")
         thresholdOnLoc = GLES30.glGetUniformLocation(thresholdProgram, "uThresholdOn")
+        thresholdExposureEvLoc = GLES30.glGetUniformLocation(thresholdProgram, "uExposureEv")
+        thresholdBrightnessLoc = GLES30.glGetUniformLocation(thresholdProgram, "uBrightness")
+        thresholdContrastLoc = GLES30.glGetUniformLocation(thresholdProgram, "uContrast")
+        thresholdHighlightsLoc = GLES30.glGetUniformLocation(thresholdProgram, "uHighlights")
+        thresholdShadowsLoc = GLES30.glGetUniformLocation(thresholdProgram, "uShadows")
+        thresholdWarmthLoc = GLES30.glGetUniformLocation(thresholdProgram, "uWarmth")
+        thresholdWhitesLoc = GLES30.glGetUniformLocation(thresholdProgram, "uWhites")
+        thresholdBlacksLoc = GLES30.glGetUniformLocation(thresholdProgram, "uBlacks")
+        thresholdTintLoc = GLES30.glGetUniformLocation(thresholdProgram, "uTint")
+        thresholdDehazeLoc = GLES30.glGetUniformLocation(thresholdProgram, "uDehaze")
+        thresholdPushPullLoc = GLES30.glGetUniformLocation(thresholdProgram, "uPushPull")
         blurInputTexLoc = GLES30.glGetUniformLocation(blurProgram, "uInputTex")
         blurTexelStepLoc = GLES30.glGetUniformLocation(blurProgram, "uTexelStep")
         compositeTexMatrixLoc = GLES30.glGetUniformLocation(compositeProgram, "uTexMatrix")
         compositeCameraTexLoc = GLES30.glGetUniformLocation(compositeProgram, "uCameraTex")
         compositeHalationTexLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationTex")
+        compositeHalationMidTexLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationMidTex")
+        compositeHalationWideTexLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationWideTex")
         compositeLutTexLoc = GLES30.glGetUniformLocation(compositeProgram, "uLutTex")
         compositeLutSizeLoc = GLES30.glGetUniformLocation(compositeProgram, "uLutSize")
         compositeIntensityLoc = GLES30.glGetUniformLocation(compositeProgram, "uIntensity")
@@ -447,7 +471,6 @@ class OffscreenFilmBaker {
         compositeGrainSizeLoc = GLES30.glGetUniformLocation(compositeProgram, "uGrainSize")
         compositeFadeLoc = GLES30.glGetUniformLocation(compositeProgram, "uFade")
         compositeTexelSizeLoc = GLES30.glGetUniformLocation(compositeProgram, "uTexelSize")
-        compositeHalationTexelLoc = GLES30.glGetUniformLocation(compositeProgram, "uHalationTexel")
         compositeSoftnessLoc = GLES30.glGetUniformLocation(compositeProgram, "uLensSoftness")
         compositeRolloffLoc = GLES30.glGetUniformLocation(compositeProgram, "uHighlightRolloff")
         compositeColorGrainLoc = GLES30.glGetUniformLocation(compositeProgram, "uColorGrain")
@@ -560,27 +583,24 @@ class OffscreenFilmBaker {
         val srcTex = createBitmapTexture(source)
         val lutTex = createLutTexture(lut)
 
-        // Glow blur FBOs: fixed reference short edge on the OUTPUT aspect keeps
-        // halation/bloom spread percentage-identical to the viewfinder.
-        val shortEdge = minOf(outW, outH)
-        val ref = GLOW_REFERENCE_SHORT_EDGE.coerceAtMost(shortEdge)
-        val glowW: Int
-        val glowH: Int
-        if (outW <= outH) {
-            glowW = ref
-            glowH = maxOf(1, ref.toLong().let { it * outH / outW }.toInt())
-        } else {
-            glowH = ref
-            glowW = maxOf(1, ref.toLong().let { it * outW / outH }.toInt())
-        }
-        val (glowFboA, glowTexA) = createFboTexture(glowW, glowH)
-        val (glowFboB, glowTexB) = createFboTexture(glowW, glowH)
-        val (outFbo, outTex) = createFboTexture(outW, outH)
+        // Glow blur pyramid: shared reference short edge on the OUTPUT aspect keeps
+        // halation/bloom spread percentage-identical to the live viewfinder.
+        val (glowW, glowH) = LutRenderer.computeReferenceSize(
+            outW, outH, LutRenderer.GLOW_REFERENCE_SHORT_EDGE
+        )
+        val glowMidW = maxOf(1, glowW / 2)
+        val glowMidH = maxOf(1, glowH / 2)
+        val glowWideW = maxOf(1, glowMidW / 2)
+        val glowWideH = maxOf(1, glowMidH / 2)
+        val (glowFboA, glowTexA) = createFboTexture(glowW, glowH, preferFloat = true)
+        val (glowFboB, glowTexB) = createFboTexture(glowW, glowH, preferFloat = true)
+        val (glowMidFboA, glowMidTexA) = createFboTexture(glowMidW, glowMidH, preferFloat = true)
+        val (glowMidFboB, glowMidTexB) = createFboTexture(glowMidW, glowMidH, preferFloat = true)
+        val (glowWideFboA, glowWideTexA) = createFboTexture(glowWideW, glowWideH, preferFloat = true)
+        val (glowWideFboB, glowWideTexB) = createFboTexture(glowWideW, glowWideH, preferFloat = true)
+        val (outFbo, outTex) = createFboTexture(outW, outH, preferFloat = false)
 
-        // Clarity low-frequency field: a half-scale reference grid on the output
-        // aspect, mirroring the live viewfinder's quarter-res ping-pong pair so
-        // the clarity radius matches in frame-percentage terms (same trap #2 rule
-        // as the glow chain, at half the glow reference edge).
+        // Clarity low-frequency field: half the glow reference edge on the output aspect.
         val runClarity = kotlin.math.abs(look.clarity) > 0.001f
         var clarityFboA = 0
         var clarityTexA = 0
@@ -589,18 +609,15 @@ class OffscreenFilmBaker {
         val clarityW: Int
         val clarityH: Int
         if (runClarity) {
-            val cRef = (GLOW_REFERENCE_SHORT_EDGE / 2).coerceAtMost(shortEdge)
-            if (outW <= outH) {
-                clarityW = cRef
-                clarityH = maxOf(1, cRef.toLong().let { it * outH / outW }.toInt())
-            } else {
-                clarityH = cRef
-                clarityW = maxOf(1, cRef.toLong().let { it * outW / outH }.toInt())
-            }
-            val pairC = createFboTexture(clarityW, clarityH)
+            val cDims = LutRenderer.computeReferenceSize(
+                outW, outH, LutRenderer.GLOW_REFERENCE_SHORT_EDGE / 2
+            )
+            clarityW = cDims.first
+            clarityH = cDims.second
+            val pairC = createFboTexture(clarityW, clarityH, preferFloat = true)
             clarityFboA = pairC.first
             clarityTexA = pairC.second
-            val pairD = createFboTexture(clarityW, clarityH)
+            val pairD = createFboTexture(clarityW, clarityH, preferFloat = true)
             clarityFboB = pairD.first
             clarityTexB = pairD.second
         } else {
@@ -617,12 +634,13 @@ class OffscreenFilmBaker {
             val runGlow = look.halation > 0.001f || look.bloom > 0.001f
 
             if (runGlow) {
-                // Pass 1: neutral highlight threshold, GPU-rotated (src -> glowA).
+                // Pass 1: exposure-aware linear-space highlight threshold (src -> glowA).
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, glowFboA)
                 GLES30.glViewport(0, 0, glowW, glowH)
                 GLES30.glUseProgram(thresholdProgram)
                 GLES30.glUniform1f(thresholdOnLoc, 1f)
                 GLES30.glUniformMatrix4fv(thresholdTexMatrixLoc, 1, false, texMatrix, 0)
+                bindThresholdToneUniforms(look)
                 GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, srcTex)
                 GLES30.glUniform1i(thresholdCameraTexLoc, 0)
@@ -631,56 +649,43 @@ class OffscreenFilmBaker {
             }
 
             if (lastError == null && runClarity) {
-                // Pass 1c: unthresholded full-frame downsample (src -> clarityA).
+                // Pass 1c: tone-matched low-frequency downsample (src -> clarityA).
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, clarityFboA)
                 GLES30.glViewport(0, 0, clarityW, clarityH)
                 GLES30.glUseProgram(thresholdProgram)
                 GLES30.glUniform1f(thresholdOnLoc, 0f)
                 GLES30.glUniformMatrix4fv(thresholdTexMatrixLoc, 1, false, texMatrix, 0)
+                bindThresholdToneUniforms(look)
                 GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, srcTex)
                 GLES30.glUniform1i(thresholdCameraTexLoc, 0)
                 GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
                 checkGlError("pass1c lowfreq")
 
-                // Pass 2c: horizontal blur (A -> B), then vertical (B -> A).
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, clarityFboB)
-                GLES30.glUseProgram(blurProgram)
-                GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, clarityTexA)
-                GLES30.glUniform1i(blurInputTexLoc, 0)
-                GLES30.glUniform2f(blurTexelStepLoc, 1f / clarityW, 0f)
-                GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+                runBlurPass(clarityTexA, clarityFboB, clarityW, clarityH, horizontal = true)
                 checkGlError("pass2c blurH")
-
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, clarityFboA)
-                GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, clarityTexB)
-                GLES30.glUniform1i(blurInputTexLoc, 0)
-                GLES30.glUniform2f(blurTexelStepLoc, 0f, 1f / clarityH)
-                GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+                runBlurPass(clarityTexB, clarityFboA, clarityW, clarityH, horizontal = false)
                 checkGlError("pass3c blurV")
             }
 
             if (lastError == null && runGlow) {
-                // Pass 2: horizontal Gaussian blur (A -> B)
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, glowFboB)
-                GLES30.glUseProgram(blurProgram)
-                GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, glowTexA)
-                GLES30.glUniform1i(blurInputTexLoc, 0)
-                GLES30.glUniform2f(blurTexelStepLoc, 1f / glowW, 0f)
-                GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+                // L0 separable blur: glowA -> glowB (H) -> glowA (V)
+                runBlurPass(glowTexA, glowFboB, glowW, glowH, horizontal = true)
                 checkGlError("pass2 blurH")
-
-                // Pass 3: vertical Gaussian blur (B -> A)
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, glowFboA)
-                GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, glowTexB)
-                GLES30.glUniform1i(blurInputTexLoc, 0)
-                GLES30.glUniform2f(blurTexelStepLoc, 0f, 1f / glowH)
-                GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+                runBlurPass(glowTexB, glowFboA, glowW, glowH, horizontal = false)
                 checkGlError("pass3 blurV")
+
+                // L1 (1/2 of L0): downsample glowA -> glowMidB (H) -> glowMidA (V)
+                runBlurPass(glowTexA, glowMidFboB, glowMidW, glowMidH, horizontal = true)
+                checkGlError("pass2m blurH")
+                runBlurPass(glowMidTexB, glowMidFboA, glowMidW, glowMidH, horizontal = false)
+                checkGlError("pass3m blurV")
+
+                // L2 (1/4 of L0): downsample glowMidA -> glowWideB (H) -> glowWideA (V)
+                runBlurPass(glowMidTexA, glowWideFboB, glowWideW, glowWideH, horizontal = true)
+                checkGlError("pass2w blurH")
+                runBlurPass(glowWideTexB, glowWideFboA, glowWideW, glowWideH, horizontal = false)
+                checkGlError("pass3w blurV")
             }
 
             // Pass 4: full-res composite into the upright output FBO.
@@ -715,6 +720,14 @@ class OffscreenFilmBaker {
                     GLES30.glUniform1i(compositeCurveTexLoc, 4)
                 }
 
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE5)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, glowMidTexA)
+                GLES30.glUniform1i(compositeHalationMidTexLoc, 5)
+
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE6)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, glowWideTexA)
+                GLES30.glUniform1i(compositeHalationWideTexLoc, 6)
+
                 // Same clamps as LutRenderer.onDrawFrame for exact parity.
                 GLES30.glUniform1f(compositeLutSizeLoc, lut.size.toFloat())
                 GLES30.glUniform1f(compositeIntensityLoc, look.intensity.coerceIn(0f, 1f))
@@ -732,12 +745,7 @@ class OffscreenFilmBaker {
                 GLES30.glUniform1f(compositeChromaLoc, look.chromaAberration.coerceIn(0f, 1f))
                 GLES30.glUniform1f(compositeGrainSizeLoc, look.grainSize.coerceIn(0.5f, 2.5f))
                 GLES30.glUniform1f(compositeFadeLoc, look.fade.coerceIn(0f, 1f))
-                // Tap radius lives in SOURCE texture space.
                 GLES30.glUniform2f(compositeTexelSizeLoc, 1f / srcW, 1f / srcH)
-                // Halation wide-ring taps offset the glow field itself: bind the
-                // glow FBO's own texel grid so the crimson ring stays locked to
-                // its blurred highlights on every orientation / crop aspect.
-                GLES30.glUniform2f(compositeHalationTexelLoc, 1f / glowW, 1f / glowH)
                 GLES30.glUniform1f(compositeSoftnessLoc, look.lensSoftness.coerceIn(0f, 1f))
                 GLES30.glUniform1f(compositeRolloffLoc, look.highlightRolloff.coerceIn(0f, 1f))
                 GLES30.glUniform1f(compositeColorGrainLoc, look.colorGrain.coerceIn(0f, 1f))
@@ -767,9 +775,6 @@ class OffscreenFilmBaker {
                 GLES30.glUniform1f(compositeSplitHighlightSatLoc, look.splitHighlightSat.coerceIn(0f, 1f))
                 GLES30.glUniform1f(compositeSplitBalanceLoc, look.splitBalance.coerceIn(-1f, 1f))
                 GLES30.glUniform1f(compositeSplitActiveLoc, if (look.isSplitNeutral()) 0f else 1f)
-                // Advanced analog physics — same clamps as LutRenderer for parity;
-                // halation wide-ring taps use uHalationTexel (glow FBO space), not
-                // the source-space uTexelSize above.
                 GLES30.glUniform1f(compositeGrainClumpLoc, look.grainClump.coerceIn(0f, 1f))
                 GLES30.glUniform1f(compositeHalationContrastLoc, look.halationContrast.coerceIn(0f, 1f))
                 GLES30.glUniform1f(compositePaperDmaxLoc, look.paperDmaxTint.coerceIn(0f, 1f))
@@ -817,13 +822,55 @@ class OffscreenFilmBaker {
         } finally {
             // Release every per-bake GL object immediately: no 12MP buildup.
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-            intArrayOf(srcTex, lutTex, glowTexA, glowTexB, outTex, clarityTexA, clarityTexB, curveTex)
+            intArrayOf(
+                srcTex, lutTex,
+                glowTexA, glowTexB, glowMidTexA, glowMidTexB, glowWideTexA, glowWideTexB,
+                outTex, clarityTexA, clarityTexB, curveTex
+            )
                 .filter { it != 0 }
                 .forEach { GLES30.glDeleteTextures(1, intArrayOf(it), 0) }
-            intArrayOf(glowFboA, glowFboB, outFbo, clarityFboA, clarityFboB)
+            intArrayOf(
+                glowFboA, glowFboB, glowMidFboA, glowMidFboB, glowWideFboA, glowWideFboB,
+                outFbo, clarityFboA, clarityFboB
+            )
                 .filter { it != 0 }
                 .forEach { GLES30.glDeleteFramebuffers(1, intArrayOf(it), 0) }
         }
+    }
+
+    private fun bindThresholdToneUniforms(look: LookParams) {
+        GLES30.glUniform1f(thresholdExposureEvLoc, look.exposureEv.coerceIn(-2f, 2f))
+        GLES30.glUniform1f(thresholdBrightnessLoc, look.brightness.coerceIn(-0.5f, 0.5f))
+        GLES30.glUniform1f(thresholdContrastLoc, look.contrast.coerceIn(0.5f, 1.5f))
+        GLES30.glUniform1f(thresholdHighlightsLoc, look.highlights.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(thresholdShadowsLoc, look.shadows.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(thresholdWarmthLoc, look.warmth.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(thresholdWhitesLoc, look.whites.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(thresholdBlacksLoc, look.blacks.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(thresholdTintLoc, look.tint.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(thresholdDehazeLoc, look.dehaze.coerceIn(-1f, 1f))
+        GLES30.glUniform1f(thresholdPushPullLoc, look.pushPull.coerceIn(-2f, 2f))
+    }
+
+    private fun runBlurPass(
+        inputTex: Int,
+        targetFbo: Int,
+        targetW: Int,
+        targetH: Int,
+        horizontal: Boolean
+    ) {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, targetFbo)
+        GLES30.glViewport(0, 0, targetW, targetH)
+        GLES30.glUseProgram(blurProgram)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inputTex)
+        GLES30.glUniform1i(blurInputTexLoc, 0)
+        if (horizontal) {
+            GLES30.glUniform2f(blurTexelStepLoc, 1f / targetW, 0f)
+        } else {
+            GLES30.glUniform2f(blurTexelStepLoc, 0f, 1f / targetH)
+        }
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
     }
 
     private fun fail(message: String): Nothing? {
@@ -906,7 +953,11 @@ class OffscreenFilmBaker {
         return tex
     }
 
-    private fun createFboTexture(width: Int, height: Int): Pair<Int, Int> {
+    private fun createFboTexture(
+        width: Int,
+        height: Int,
+        preferFloat: Boolean = false
+    ): Pair<Int, Int> {
         val fbos = IntArray(1)
         val texs = IntArray(1)
         GLES30.glGenFramebuffers(1, fbos, 0)
@@ -914,23 +965,43 @@ class OffscreenFilmBaker {
         val fbo = fbos[0]
         val tex = texs[0]
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex)
-        GLES30.glTexImage2D(
-            GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8,
-            width, height, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null
-        )
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
-        GLES30.glFramebufferTexture2D(
-            GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, tex, 0
-        )
-        val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
-        if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
-            Log.e(TAG, "Offscreen FBO incomplete status=0x${Integer.toHexString(status)} (${width}x$height)")
-            if (lastError == null) {
-                lastError = "FBO incomplete 0x${Integer.toHexString(status)} at ${width}x$height"
+
+        var complete = false
+        if (preferFloat) {
+            while (GLES30.glGetError() != GLES30.GL_NO_ERROR) { /* drain */ }
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F,
+                width, height, 0, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null
+            )
+            if (GLES30.glGetError() == GLES30.GL_NO_ERROR) {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
+                GLES30.glFramebufferTexture2D(
+                    GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, tex, 0
+                )
+                complete = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) ==
+                    GLES30.GL_FRAMEBUFFER_COMPLETE
+            }
+        }
+
+        if (!complete) {
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8,
+                width, height, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null
+            )
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
+            GLES30.glFramebufferTexture2D(
+                GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, tex, 0
+            )
+            val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+            if (status != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+                Log.e(TAG, "Offscreen FBO incomplete status=0x${Integer.toHexString(status)} (${width}x$height)")
+                if (lastError == null) {
+                    lastError = "FBO incomplete 0x${Integer.toHexString(status)} at ${width}x$height"
+                }
             }
         }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)

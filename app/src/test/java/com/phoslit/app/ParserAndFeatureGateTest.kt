@@ -300,7 +300,7 @@ class ParserAndFeatureGateTest {
             rendererSrc.contains("glDeleteFramebuffers(1, intArrayOf(histFbo), 0)"))
         // UI gate: histogram only runs while editor + grade tab are on screen.
         assertTrue("histogram must require editor + tab visibility",
-            mainSrc.contains("histogramOn && isEditorOpen && editorTab == 1 && filmSubTab == 0"))
+            mainSrc.contains("histogramOn && isEditorOpen && editorTab == 0"))
         // Curve ramp: memoized re-upload; baker only builds the texture when
         // the curve actually deviates from identity.
         assertTrue("curve upload must memoize identical point sets",

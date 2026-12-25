@@ -143,7 +143,8 @@ class OpticsAuditTest {
         // Gate must read the CURRENT look and require live FBOs (renderer) —
         // a stale gate strands halation/bloom at 0.
         assertTrue("renderer glow gate must read current look + FBO handles",
-            rendererSrc.contains("(look.halation > 0.001f || look.bloom > 0.001f) && fboA != 0 && fboB != 0"))
+            Regex("""\(look\.halation > 0\.001f \|\| look\.bloom > 0\.001f\)\s*&&\s*fboA != 0 && fboB != 0 && fboMidA != 0 && fboMidB != 0""")
+                .containsMatchIn(rendererSrc))
         assertTrue("baker glow gate must read current look",
             bakerSrc.contains("val runGlow = look.halation > 0.001f || look.bloom > 0.001f"))
         // Halation texture unit contract: sampler uniform 1 == GL_TEXTURE1.
@@ -234,10 +235,15 @@ class OpticsAuditTest {
 
     @Test
     fun grainClumpReweightsShadowNoise() {
-        val plain = render(black, neutral { copy(grain = 0.5f) }, corner)
-        val clumped = render(black, neutral { copy(grain = 0.5f, grainClump = 1f) }, corner)
-        val delta = abs(plain[0] - clumped[0])
-        assertTrue("clump must alter shadow grain value (delta $delta)", delta > 0.001f)
+        val shadow = floatArrayOf(0.08f, 0.08f, 0.08f)
+        var maxDelta = 0f
+        for (i in 0 until 8) {
+            val uv = floatArrayOf((i + 0.5f) / 8f, 0.8f)
+            val plain = render(shadow, neutral { copy(grain = 0.5f) }, uv)
+            val clumped = render(shadow, neutral { copy(grain = 0.5f, grainClump = 1f) }, uv)
+            maxDelta = maxOf(maxDelta, abs(plain[0] - clumped[0]))
+        }
+        assertTrue("clump must alter shadow grain value (maxDelta $maxDelta)", maxDelta > 0.001f)
     }
 
     @Test
@@ -533,7 +539,8 @@ class OpticsAuditTest {
         assertTrue("viewfinder must render on demand only",
             glViewSrc.contains("RENDERMODE_WHEN_DIRTY"))
         assertTrue("glow passes must skip when halation+bloom neutral",
-            rendererSrc.contains("(look.halation > 0.001f || look.bloom > 0.001f) && fboA != 0 && fboB != 0"))
+            Regex("""\(look\.halation > 0\.001f \|\| look\.bloom > 0\.001f\)\s*&&\s*fboA != 0 && fboB != 0""")
+                .containsMatchIn(rendererSrc))
         assertTrue("clarity passes must skip at neutral clarity",
             rendererSrc.contains("abs(look.clarity) > 0.001f && fboC != 0 && fboD != 0"))
         assertTrue("updateTexImage must stay guarded by getAndSet(false)",

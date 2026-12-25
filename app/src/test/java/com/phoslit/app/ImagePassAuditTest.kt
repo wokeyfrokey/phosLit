@@ -241,7 +241,7 @@ class ImagePassAuditTest {
             "1b) Vintage glass",          // lens + corner softness
             "2) Basic tone",              // exposure -> contrast -> tone suite
             "2b) Tone curve",             // 256x1 ramp texture
-            "3) Optical glow",            // halation + bloom
+            "3) Linear-space HDR glow",   // 3-level HDR blur pyramid
             "3b) Filmic highlight",       // highlight rolloff shoulder
             "4) Color science",           // 3D LUT mixed by uIntensity
             "4b) Color suite",            // vibrance/sat/HSL/split toning
@@ -269,12 +269,13 @@ class ImagePassAuditTest {
 
     @Test
     fun bakerPinsGlowFbosToTheViewfinderReferenceEdge() {
-        assertTrue("glow reference edge must stay 360px (quarter-res 640 viewport)",
+        assertTrue("glow reference edge must stay 360px",
             Regex("GLOW_REFERENCE_SHORT_EDGE = 360").containsMatchIn(bakerSrc))
-        assertTrue("glow FBOs must scale from the reference edge on the output aspect",
-            Regex("GLOW_REFERENCE_SHORT_EDGE\\.coerceAtMost\\(shortEdge\\)[\\s\\S]{0,400}ref\\.toLong\\(\\)").containsMatchIn(bakerSrc))
+        assertTrue("baker glow FBOs must use shared LutRenderer.computeReferenceSize",
+            bakerSrc.contains("LutRenderer.computeReferenceSize(") &&
+                bakerSrc.contains("LutRenderer.GLOW_REFERENCE_SHORT_EDGE"))
         assertTrue("clarity field runs at half the glow reference",
-            bakerSrc.contains("GLOW_REFERENCE_SHORT_EDGE / 2"))
+            bakerSrc.contains("LutRenderer.GLOW_REFERENCE_SHORT_EDGE / 2"))
     }
 
     // ==================================================== 4. gallery & archive

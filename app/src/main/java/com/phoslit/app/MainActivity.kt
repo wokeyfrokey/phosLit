@@ -104,11 +104,10 @@ class MainActivity : AppCompatActivity() {
     /** Accordion state for the per-parameter info drawers: one row open at a time. */
     private var openParamDrawer: LinearLayout? = null
     private var openParamToggle: ImageView? = null
-    private var editorTab = 0 // 0 = TONE, 1 = LUT, 2 = OPTICS
+    private var editorTab = 0 // 0 = LUT, 1 = Light, 2 = Curve, 3 = Color, 4 = Effects
     private var isUpdatingSlidersProgrammatically: Boolean = false
 
-    // ---- Grading suite state (LUT tab inner sub-segments: Cube|Curve|Color|HSL) ----
-    private var filmSubTab = 0 // 0 = CUBE, 1 = CURVE, 2 = COLOR, 3 = HSL
+    // ---- Grading suite state ----
     private var curveChannel = 0 // 0 = LUMA, 1 = R, 2 = G, 3 = B
     private var selectedHslBand = 0
     private var histogramOn = false
@@ -717,14 +716,12 @@ class MainActivity : AppCompatActivity() {
         expandTouch(btnEditorDuplicate, 4, 0)
         expandTouch(btnEditorDelete, 4, 0)
         expandTouch(btnEditorClose, 8, 0)
-        // Editor header + segmented tabs: rows already 44dp / 36dp tall.
-        expandTouch(tabTone, 0, 10)
-        expandTouch(tabFilm, 0, 10)
-        expandTouch(tabOptics, 0, 10)
-        expandTouch(segCube, 0, 14)
-        expandTouch(segCurve, 0, 14)
-        expandTouch(segColor, 0, 14)
-        expandTouch(segHsl, 0, 14)
+        // Editor header + equal-width 5-tab bar.
+        expandTouch(tabLut, 0, 10)
+        expandTouch(tabLight, 0, 10)
+        expandTouch(tabCurve, 0, 10)
+        expandTouch(tabColor, 0, 10)
+        expandTouch(tabEffects, 0, 10)
         expandTouch(btnResetCurve, 0, 14)
         expandTouch(tabCurveLuma, 0, 14)
         expandTouch(tabCurveRed, 0, 14)
@@ -898,10 +895,12 @@ class MainActivity : AppCompatActivity() {
             importPresetLauncher.launch(arrayOf("*/*"))
         }
 
-        // Category tabs: keep the deck shallow so the viewfinder stays unobstructed.
-        binding.tabTone.setOnClickListener { selectEditorTab(0) }
-        binding.tabFilm.setOnClickListener { selectEditorTab(1) }
-        binding.tabOptics.setOnClickListener { selectEditorTab(2) }
+        // Category tabs: LUT | Light | Curve | Color | Effects.
+        binding.tabLut.setOnClickListener { selectEditorTab(0) }
+        binding.tabLight.setOnClickListener { selectEditorTab(1) }
+        binding.tabCurve.setOnClickListener { selectEditorTab(2) }
+        binding.tabColor.setOnClickListener { selectEditorTab(3) }
+        binding.tabEffects.setOnClickListener { selectEditorTab(4) }
 
         // ---- Film / LUT sliders ----
         binding.sliderIntensity.addOnChangeListener { _, value, _ ->
@@ -1521,7 +1520,13 @@ class MainActivity : AppCompatActivity() {
         if (tab == editorTab) return
         editorTab = tab
         binding.root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        val groups = listOf(binding.toneTabGroup, binding.filmTabGroup, binding.opticsTabGroup)
+        val groups = listOf(
+            binding.lutTabGroup,
+            binding.lightTabGroup,
+            binding.curveTabGroup,
+            binding.colorTabGroup,
+            binding.effectsTabGroup
+        )
         MotionSpec.swapPanels(
             groups.firstOrNull { it !== groups[tab] && it.visibility == View.VISIBLE },
             groups[tab]
@@ -1530,65 +1535,32 @@ class MainActivity : AppCompatActivity() {
         val idleBg = R.drawable.bg_pill_translucent
         val amber = ContextCompat.getColor(this, R.color.phos_accent_amber)
         val muted = ContextCompat.getColor(this, R.color.phos_text_secondary)
-        binding.tabTone.setBackgroundResource(if (tab == 0) activeBg else idleBg)
-        binding.tabTone.setTextColor(if (tab == 0) amber else muted)
-        binding.tabFilm.setBackgroundResource(if (tab == 1) activeBg else idleBg)
-        binding.tabFilm.setTextColor(if (tab == 1) amber else muted)
-        binding.tabOptics.setBackgroundResource(if (tab == 2) activeBg else idleBg)
-        binding.tabOptics.setTextColor(if (tab == 2) amber else muted)
-
-        // Sub-segment visibility is governed by the film tab; hide the grading bar
-        // (histogram sampling) whenever the film tab is not front-most.
-        if (tab == 1) selectFilmSubTab(filmSubTab) else applyHistogramEnabled()
-    }
-
-    /**
-     * Inner sub-segment switcher for the FILM/LUT tab: Cube | Curve | Color | HSL.
-     * Only one sub-panel is visible at a time; the main camera UI is untouched.
-     */
-    private fun selectFilmSubTab(sub: Int) {
-        filmSubTab = sub
-        val subGroups = listOf(
-            binding.subCubeGroup, binding.subCurveGroup,
-            binding.subColorGroup, binding.subHslGroup
+        val tabs = listOf(
+            binding.tabLut,
+            binding.tabLight,
+            binding.tabCurve,
+            binding.tabColor,
+            binding.tabEffects
         )
-        MotionSpec.swapPanels(
-            subGroups.firstOrNull { it !== subGroups[sub] && it.visibility == View.VISIBLE },
-            subGroups[sub]
-        )
+        tabs.forEachIndexed { idx, view ->
+            view.setBackgroundResource(if (idx == tab) activeBg else idleBg)
+            view.setTextColor(if (idx == tab) amber else muted)
+        }
 
-        val activeBg = R.drawable.bg_pill_active
-        val idleBg = 0
-        val amber = ContextCompat.getColor(this, R.color.phos_accent_amber)
-        val muted = ContextCompat.getColor(this, R.color.phos_text_secondary)
-        binding.segCube.setBackgroundResource(if (sub == 0) activeBg else idleBg)
-        binding.segCube.setTextColor(if (sub == 0) amber else muted)
-        binding.segCurve.setBackgroundResource(if (sub == 1) activeBg else idleBg)
-        binding.segCurve.setTextColor(if (sub == 1) amber else muted)
-        binding.segColor.setBackgroundResource(if (sub == 2) activeBg else idleBg)
-        binding.segColor.setTextColor(if (sub == 2) amber else muted)
-        binding.segHsl.setBackgroundResource(if (sub == 3) activeBg else idleBg)
-        binding.segHsl.setTextColor(if (sub == 3) amber else muted)
-
-        if (sub == 1) pushCurveToView()
-        if (sub == 3) pushHslToSliders()
+        if (tab == 2) pushCurveToView()
+        if (tab == 3) pushHslToSliders()
         applyHistogramEnabled()
     }
 
-    /** Histogram readback only runs when the user toggled it on in the CUBE sub-tab. */
+    /** Histogram readback only runs when the user toggled it on in the LUT tab. */
     private fun applyHistogramEnabled() {
-        val active = histogramOn && isEditorOpen && editorTab == 1 && filmSubTab == 0
+        val active = histogramOn && isEditorOpen && editorTab == 0
         viewfinder.setHistogramEnabled(active)
         binding.histogramView.visibility = if (active) View.VISIBLE else View.GONE
     }
 
-    /** Wire the grading sub-segment controls (called once from setupInlineEditor). */
+    /** Wire the grading controls and per-tab Reset (long-press resets all fields). */
     private fun setupGradingControls() {
-        binding.segCube.setOnClickListener { selectFilmSubTab(0) }
-        binding.segCurve.setOnClickListener { selectFilmSubTab(1) }
-        binding.segColor.setOnClickListener { selectFilmSubTab(2) }
-        binding.segHsl.setOnClickListener { selectFilmSubTab(3) }
-
         binding.btnHistogramToggle.setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             histogramOn = !histogramOn
@@ -1601,15 +1573,25 @@ class MainActivity : AppCompatActivity() {
             if (histogramOn) binding.histogramView.submitFrame(pixels, w, h)
         }
 
+        val onLongResetAll = View.OnLongClickListener { v ->
+            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            resetAllLookFields()
+            true
+        }
+
+        // RESET LUT: clears only LUT tab fields (intensity + active LUT).
         binding.btnResetCube.setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            binding.sliderIntensity.value = 100f
-            binding.sliderGrain.value = 8f
-            binding.sliderHalation.value = 15f
-            binding.sliderVignette.value = 18f
-            binding.sliderWhites.value = 0f
-            binding.sliderBlacks.value = 0f
+            resetLutTab()
         }
+        binding.btnResetCube.setOnLongClickListener(onLongResetAll)
+
+        // RESET LIGHT: clears only Light tab fields.
+        binding.btnResetLight.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            resetLightTab()
+        }
+        binding.btnResetLight.setOnLongClickListener(onLongResetAll)
 
         // ---- Curve channel tabs ----
         binding.tabCurveLuma.setOnClickListener { selectCurveChannel(0) }
@@ -1631,21 +1613,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnResetCurve.setOnClickListener { resetCurveChannel() }
+        binding.btnResetCurve.setOnLongClickListener(onLongResetAll)
 
-        // RESET COLOR: returns the whole COLOR sub-tab group to its neutral
-        // XML defaults through the same slider-funnel as RESET CUBE.
+        // RESET COLOR: clears only Color tab fields (WB, saturation/mix, HSL, split toning).
         binding.btnResetColor.setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            binding.sliderVibrance.value = 0f
-            binding.sliderSaturation.value = 100f
-            binding.sliderClarity.value = 0f
-            binding.sliderDehaze.value = 0f
-            binding.sliderSplitShadowHue.value = 30f
-            binding.sliderSplitShadowSat.value = 0f
-            binding.sliderSplitHighlightHue.value = 210f
-            binding.sliderSplitHighlightSat.value = 0f
-            binding.sliderSplitBalance.value = 0f
+            resetColorTab()
         }
+        binding.btnResetColor.setOnLongClickListener(onLongResetAll)
 
         // ---- HSL band chips ----
         buildHslChips()
@@ -1653,8 +1628,86 @@ class MainActivity : AppCompatActivity() {
         binding.sliderHslSat.addOnChangeListener { _, value, _ -> writeHslBand(1, value / 100f) }
         binding.sliderHslLum.addOnChangeListener { _, value, _ -> writeHslBand(2, value / 100f) }
         binding.btnResetHsl.setOnClickListener { resetHsl() }
+        binding.btnResetHsl.setOnLongClickListener(onLongResetAll)
+
+        // RESET EFFECTS: clears only Effects tab fields (Lens & Glow, Grain, Paper & Frame).
+        binding.btnResetEffects.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            resetEffectsTab()
+        }
+        binding.btnResetEffects.setOnLongClickListener(onLongResetAll)
 
         // Before/After press-hold is attached per carousel page in setupPreviewPager().
+    }
+
+    private fun resetLutTab() {
+        binding.sliderIntensity.value = 100f
+        updateDraftLook { copy(lutFileName = null, intensity = 1f) }
+        binding.tvEditorLutName.text = "LUT: Identity (None)"
+        identityLut?.let { pushLutToViewfinder(it) }
+        binding.tvActiveLutBadge.text = "Identity"
+    }
+
+    private fun resetLightTab() {
+        binding.sliderExposure.value = 0f
+        binding.sliderBrightness.value = 0f
+        binding.sliderContrast.value = 100f
+        binding.sliderHighlights.value = 0f
+        binding.sliderShadows.value = 0f
+        binding.sliderWhites.value = 0f
+        binding.sliderBlacks.value = 0f
+        binding.sliderRolloff.value = 0f
+        binding.sliderDehaze.value = 0f
+        binding.sliderPushPull.value = 0f
+    }
+
+    private fun resetColorTab() {
+        binding.sliderWarmth.value = 0f
+        binding.sliderTint.value = 0f
+        binding.sliderVibrance.value = 0f
+        binding.sliderSaturation.value = 100f
+        binding.sliderSplitShadowHue.value = 30f
+        binding.sliderSplitShadowSat.value = 0f
+        binding.sliderSplitHighlightHue.value = 210f
+        binding.sliderSplitHighlightSat.value = 0f
+        binding.sliderSplitBalance.value = 0f
+        resetHsl()
+    }
+
+    private fun resetEffectsTab() {
+        binding.sliderBloom.value = 0f
+        binding.sliderHalation.value = 0f
+        binding.sliderHalationContrast.value = 0f
+        binding.sliderChroma.value = 0f
+        binding.sliderSoftness.value = 0f
+        binding.sliderCornerSoftness.value = 0f
+        binding.sliderClarity.value = 0f
+        binding.sliderGrain.value = 0f
+        binding.sliderGrainSize.value = 100f
+        binding.sliderGrainClump.value = 0f
+        binding.sliderColorGrain.value = 0f
+        binding.sliderFade.value = 0f
+        binding.sliderBlackFloor.value = 0f
+        binding.sliderPaperDmax.value = 0f
+        binding.sliderLightLeak.value = 0f
+        binding.sliderVignette.value = 0f
+    }
+
+    private fun resetAllLookFields() {
+        resetLutTab()
+        resetLightTab()
+        resetColorTab()
+        resetEffectsTab()
+        updateDraftLook {
+            copy(
+                curveLuma = LookParams.IDENTITY_CURVE.copyOf(),
+                curveRed = LookParams.IDENTITY_CURVE.copyOf(),
+                curveGreen = LookParams.IDENTITY_CURVE.copyOf(),
+                curveBlue = LookParams.IDENTITY_CURVE.copyOf()
+            )
+        }
+        pushCurveToView()
+        showStatusPill("Reset all parameters")
     }
 
     private fun cancelBypassHold() {
@@ -2076,8 +2129,7 @@ class MainActivity : AppCompatActivity() {
         // Curve + HSL editors.
         pushCurveToView()
         pushHslToSliders()
-        // Open at the CUBE sub-segment with the histogram stopped.
-        selectFilmSubTab(0)
+        applyHistogramEnabled()
     }
 
     /**
