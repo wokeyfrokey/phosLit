@@ -175,7 +175,7 @@ class AndroidRawEncoder(
                             put("colorGrain", look.colorGrain.toDouble())
                             put("lightLeak", look.lightLeak.toDouble())
                             put("blackFloor", look.blackFloor.toDouble())
-                            // Lightroom-style grading suite recipe.
+                            // Full grading suite recipe.
                             put("whites", look.whites.toDouble())
                             put("blacks", look.blacks.toDouble())
                             put("tint", look.tint.toDouble())

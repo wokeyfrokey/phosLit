@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Programmatic ids for the per-parameter info drawer row parts. -->
+    <item name="paramInfoToggle" type="id" />
+    <item name="paramInfoDrawer" type="id" />
+</resources>

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Apple-inspired dark camera system: true black canvas, frosted capsules,
+    <!-- Dark camera-system palette: true black canvas, frosted capsules,
          hairline borders, quiet grey hierarchy, single warm amber signal color. -->
     <color name="phos_black">#000000</color>
     <color name="phos_surface">#1C1C1E</color>
@@ -20,4 +20,6 @@
     <color name="phos_text_secondary">#A1A1A6</color>
     <color name="phos_text_muted">#636366</color>
     <color name="phos_shutter_inner">#F5F5F7</color>
+    <color name="phos_info_idle">#8E8E93</color>
+    <color name="phos_hairline">#14FFFFFF</color>
 </resources>

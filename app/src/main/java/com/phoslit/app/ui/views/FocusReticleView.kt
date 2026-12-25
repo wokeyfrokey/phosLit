@@ -9,7 +9,7 @@ import android.view.View
 import android.view.animation.DecelerateInterpolator
 
 /**
- * Apple-Camera-style tap-to-focus reticle: a 64dp amber square with inward
+ * Flagship-camera-style tap-to-focus reticle: a 64dp amber square with inward
  * midpoint ticks that pops in on tap, holds, dims, and fades out.
  *
  * Strictly a viewfinder overlay (`clickable = false`, `focusable = false`): it
@@ -99,7 +99,7 @@ class FocusReticleView @JvmOverloads constructor(
         val right = centerX + half
         val bottom = centerY + half
         canvas.drawRect(left, top, right, bottom, stroke)
-        // Inward midpoint ticks (Apple Camera): one per edge, 6dp long.
+        // Inward midpoint ticks (pro camera apps): one per edge, 6dp long.
         canvas.drawLine(centerX, top, centerX, top + tickLen, tick)
         canvas.drawLine(centerX, bottom, centerX, bottom - tickLen, tick)
         canvas.drawLine(left, centerY, left + tickLen, centerY, tick)

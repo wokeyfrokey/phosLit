@@ -10,6 +10,10 @@ import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.transition.ChangeBounds
+import android.transition.Fade
+import android.transition.TransitionManager
+import android.transition.TransitionSet
 import android.util.Size
 import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
@@ -18,11 +22,11 @@ import android.view.inputmethod.InputMethodManager
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.Surface
+import android.view.TouchDelegate
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.graphics.Typeface
-import android.view.animation.DecelerateInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -39,6 +43,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
+import androidx.core.widget.NestedScrollView
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -53,6 +58,7 @@ import com.phoslit.app.core.CaptureMode
 import com.phoslit.app.core.CubeLut
 import com.phoslit.app.core.LookParams
 import com.phoslit.app.core.LutParser
+import com.phoslit.app.core.ParamMetadata
 import com.phoslit.app.core.RawEncoder
 import com.phoslit.app.core.ViewfinderRenderer
 import com.phoslit.app.databinding.ActivityMainBinding
@@ -66,6 +72,7 @@ import com.phoslit.app.templates.PresetAdapter
 import com.phoslit.app.templates.PresetArchive
 import com.phoslit.app.templates.PresetIcon
 import com.phoslit.app.templates.TemplateStore
+import com.phoslit.app.ui.MotionSpec
 import com.phoslit.app.updater.GitHubUpdater
 import com.phoslit.app.updater.UpdateInfo
 import kotlinx.coroutines.Dispatchers
@@ -93,6 +100,10 @@ class MainActivity : AppCompatActivity() {
     private var activeTemplate: FilmTemplate? = null
     private var draftTemplate: FilmTemplate? = null
     private var isEditorOpen: Boolean = false
+
+    /** Accordion state for the per-parameter info drawers: one row open at a time. */
+    private var openParamDrawer: LinearLayout? = null
+    private var openParamToggle: ImageView? = null
     private var editorTab = 0 // 0 = TONE, 1 = LUT, 2 = OPTICS
     private var isUpdatingSlidersProgrammatically: Boolean = false
 
@@ -283,7 +294,7 @@ class MainActivity : AppCompatActivity() {
         setupShutterDeck()
         setupInlineEditor()
 
-        // Apple-style back stack: the editor is a dock state, not an activity —
+        // Native-style back stack: the editor is a dock state, not an activity —
         // back closes the editor first, only then leaves the camera.
         onBackPressedDispatcher.addCallback(this) {
             if (isEditorOpen) {
@@ -424,6 +435,34 @@ class MainActivity : AppCompatActivity() {
             it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             setSplitCompare(!splitCompareOn)
         }
+        // Explicit press-and-hold compare affordance (top-right action row). It
+        // reuses the page-hold bypass pipeline so LIVE and SCENE pages behave the
+        // same as pressing the image itself, just without stealing the swipe.
+        binding.btnHoldOriginal.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    view.isPressed = true
+                    bypassHoldSlot = binding.previewPager.currentItem.takeIf { it > 0 }
+                    cancelBypassHold()
+                    binding.root.postDelayed(activateBypassRunnable, 120L)
+                    view.animate().scaleX(0.96f).scaleY(0.96f)
+                        .setDuration(MotionSpec.duration(MotionSpec.FAST_MS / 2))
+                        .setInterpolator(MotionSpec.SPRING).start()
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    view.isPressed = false
+                    exitBeforeAfter()
+                    view.animate().scaleX(1f).scaleY(1f)
+                        .setDuration(MotionSpec.duration(MotionSpec.FAST_MS))
+                        .setInterpolator(MotionSpec.SPRING).start()
+                    true
+                }
+                else -> false
+            }
+        }
+        MotionSpec.attachPressScale(binding.btnToggleSplit)
+        applyTouchTargetExpansions()
         setupSplitDividerTouch()
         // Before/After press-hold lives on the live page now (the pager's
         // RecyclerView consumes touches before previewContainer ever sees them).
@@ -620,7 +659,14 @@ class MainActivity : AppCompatActivity() {
         val px = splitCompareX * overlay.width
         binding.splitDividerShadow.translationX = px - binding.splitDividerShadow.width / 2f
         binding.splitDividerLine.translationX = px - binding.splitDividerLine.width / 2f
-        binding.splitDragHandle.translationX = px - binding.splitDragHandle.width / 2f
+        // The handle rides at 40% height (clear of the top pill row, the centered
+        // chevrons and the bottom dots) and is clamped so its labels can never
+        // be pushed outside the active preview area or onto another pill zone.
+        val group = binding.splitDividerGroup
+        val margin = (8f * resources.displayMetrics.density)
+        val left = (px - group.width / 2f).coerceIn(margin, (overlay.width - group.width - margin).coerceAtLeast(margin))
+        group.translationX = left
+        group.translationY = overlay.height * 0.40f - group.height / 2f
         applySceneSplitClips()
     }
 
@@ -649,6 +695,54 @@ class MainActivity : AppCompatActivity() {
                     (splitCompareX * graded.width).toInt(), 0, graded.width, graded.height
                 )
             }
+        }
+    }
+
+    /**
+     * Grows every small floating control toward a >=44dp touch box *without*
+     * moving or resizing the visible capsule. Growth is applied vertically for
+     * pills that sit inside horizontal rows (so click zones never overlap a
+     * neighbour) and in both axes for free-standing controls with clear space.
+     */
+    private fun applyTouchTargetExpansions() = with(binding) {
+        // Free-standing: chevrons have clear space on all sides.
+        expandTouch(btnPagerPrev, 12, 12)
+        expandTouch(btnPagerNext, 12, 12)
+        // Top-right action row: pad vertically only (the pills are 8dp apart).
+        expandTouch(btnToggleSplit, 0, 20)
+        expandTouch(btnHoldOriginal, 0, 20)
+        // Editor header: the 40dp icon pills grow sideways by exactly their
+        // inter-pill gaps (4dp) so hit boxes meet but never overlap a neighbour;
+        // SAVE is already ~48dp wide and needs nothing.
+        expandTouch(btnEditorDuplicate, 4, 0)
+        expandTouch(btnEditorDelete, 4, 0)
+        expandTouch(btnEditorClose, 8, 0)
+        // Editor header + segmented tabs: rows already 44dp / 36dp tall.
+        expandTouch(tabTone, 0, 10)
+        expandTouch(tabFilm, 0, 10)
+        expandTouch(tabOptics, 0, 10)
+        expandTouch(segCube, 0, 14)
+        expandTouch(segCurve, 0, 14)
+        expandTouch(segColor, 0, 14)
+        expandTouch(segHsl, 0, 14)
+        expandTouch(btnResetCurve, 0, 14)
+        expandTouch(tabCurveLuma, 0, 14)
+        expandTouch(tabCurveRed, 0, 14)
+        expandTouch(tabCurveGreen, 0, 14)
+        expandTouch(tabCurveBlue, 0, 14)
+    }
+
+    /** Hit-box padding applied through the parent's TouchDelegate (post-layout). */
+    private fun expandTouch(view: View, growWDp: Int, growHDp: Int) {
+        if (growWDp <= 0 && growHDp <= 0) return
+        view.post {
+            val parent = view.parent as? View ?: return@post
+            val d = resources.displayMetrics.density
+            val rect = Rect()
+            view.getHitRect(rect)
+            if (growHDp > 0) rect.inset(0, -(growHDp * d / 2f).roundToInt())
+            if (growWDp > 0) rect.inset(-(growWDp * d / 2f).roundToInt(), 0)
+            parent.touchDelegate = TouchDelegate(rect, view)
         }
     }
 
@@ -754,6 +848,7 @@ class MainActivity : AppCompatActivity() {
                 aspectRatio = aspectRatio
             )
         }
+        MotionSpec.attachPressScale(binding.btnShutter)
 
         binding.btnQuickImportLut.setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -1098,8 +1193,192 @@ class MainActivity : AppCompatActivity() {
 
         setupGradingControls()
         bindEditableValuePills()
+        setupParamInfoDrawers()
 
         setupHardwareExposureControls()
+    }
+
+    // ============ Per-parameter info drawers ============
+
+    /** Attaches the expandable "what does this do" drawer to every slider row. */
+    private fun setupParamInfoDrawers() = with(binding) {
+        listOf(
+            sliderIntensity, sliderExposure, sliderBrightness, sliderContrast,
+            sliderHighlights, sliderShadows, sliderWhites, sliderBlacks,
+            sliderWarmth, sliderTint, sliderVibrance, sliderSaturation,
+            sliderHslHue, sliderHslSat, sliderHslLum,
+            sliderSplitShadowHue, sliderSplitShadowSat,
+            sliderSplitHighlightHue, sliderSplitHighlightSat, sliderSplitBalance,
+            sliderClarity, sliderDehaze, sliderHalation, sliderBloom,
+            sliderChroma, sliderGrain, sliderGrainSize, sliderGrainClump,
+            sliderColorGrain, sliderFade, sliderPaperDmax, sliderSoftness,
+            sliderCornerSoftness, sliderRolloff, sliderLightLeak, sliderPushPull,
+            sliderVignette, sliderBlackFloor, sliderHalationContrast
+        ).forEach { attachParamInfo(it) }
+    }
+
+    /**
+     * Builds the info toggle (inside the row header, between label and pill) and
+     * the collapsed drawer (below the slider) entirely in code, so all 39 inline
+     * rows stay layout-XML untouched. Tap target: full header height x 44dp wide.
+     */
+    private fun attachParamInfo(slider: Slider) {
+        val suffix = resources.getResourceEntryName(slider.id).removePrefix("slider")
+        val info = ParamMetadata.forSliderSuffix(suffix) ?: return
+        val card = slider.parent as? LinearLayout ?: return
+        val header = card.getChildAt(0) as? LinearLayout ?: return
+        if (header.findViewById<ImageView>(R.id.paramInfoToggle) != null) return
+        val d = resources.displayMetrics.density
+        val idle = ContextCompat.getColor(this, R.color.phos_info_idle)
+        val amber = ContextCompat.getColor(this, R.color.phos_accent_amber)
+
+        val toggle = ImageView(this).apply {
+            id = R.id.paramInfoToggle
+            setImageResource(R.drawable.ic_param_info)
+            imageTintList = ColorStateList.valueOf(idle)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            alpha = 0.9f
+            isClickable = true
+            isFocusable = false
+            contentDescription = "What does $suffix do?"
+            layoutParams = LinearLayout.LayoutParams(
+                (44 * d).roundToInt(), LinearLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        header.addView(toggle, 1)
+
+        val drawer = LinearLayout(this).apply {
+            id = R.id.paramInfoDrawer
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, (10 * d).roundToInt(), 0, (4 * d).roundToInt())
+        }
+        drawer.addView(View(this).apply {
+            setBackgroundColor(ContextCompat.getColor(this@MainActivity, R.color.phos_hairline))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (1 * d).roundToInt().coerceAtLeast(1)
+            )
+        })
+        drawer.addView(infoText(info.description, R.color.phos_text_label, 12f, (10 * d).roundToInt()))
+        drawer.addView(infoText(info.effect, R.color.phos_text_secondary, 12f, (6 * d).roundToInt()))
+        drawer.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_param_fun_fact)
+            setPadding((10 * d).roundToInt(), (8 * d).roundToInt(), (10 * d).roundToInt(), (8 * d).roundToInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (9 * d).roundToInt() }
+            addView(TextView(this@MainActivity).apply {
+                text = "FUN FACT"
+                setTextColor(amber)
+                textSize = 10f
+                letterSpacing = 0.08f
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            addView(infoText(info.funFact, R.color.phos_text_secondary, 11.5f, (3 * d).roundToInt()))
+        })
+        card.addView(drawer)
+
+        toggle.setOnClickListener {
+            // Accordion: the tab group roots the transition so rows that get
+            // pushed down glide with the drawer instead of snapping.
+            val opening = drawer.visibility != View.VISIBLE
+            collapseParamDrawer()
+            if (opening) {
+                beginDrawerTransition((card.parent as? ViewGroup) ?: card)
+                drawer.visibility = View.VISIBLE
+                openParamDrawer = drawer
+                openParamToggle = toggle
+                toggle.imageTintList = ColorStateList.valueOf(amber)
+                toggle.animate().rotation(180f)
+                    .setDuration(MotionSpec.duration(MotionSpec.FAST_MS))
+                    .setInterpolator(MotionSpec.SPRING)
+                    .start()
+                revealDrawer(drawer)
+            }
+        }
+    }
+
+    private fun infoText(
+        text: String,
+        colorRes: Int,
+        sizeSp: Float,
+        topMarginPx: Int
+    ) = TextView(this).apply {
+        this.text = text
+        setTextColor(ContextCompat.getColor(this@MainActivity, colorRes))
+        textSize = sizeSp
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = topMarginPx }
+    }
+
+    private fun collapseParamDrawer() {
+        val drawer = openParamDrawer ?: return
+        val toggle = openParamToggle
+        beginDrawerTransition(drawer)
+        drawer.visibility = View.GONE
+        openParamDrawer = null
+        openParamToggle = null
+        toggle?.imageTintList = ColorStateList.valueOf(
+            ContextCompat.getColor(this, R.color.phos_info_idle)
+        )
+        toggle?.animate()?.rotation(0f)
+            ?.setDuration(MotionSpec.duration(MotionSpec.FAST_MS))
+            ?.setInterpolator(MotionSpec.SPRING)
+            ?.start()
+    }
+
+    /** Spring-eased bounds + fade so neighboring rows glide instead of jumping. */
+    private fun beginDrawerTransition(root: ViewGroup) {
+        if (!MotionSpec.animatorsEnabled()) return
+        val set = TransitionSet().apply {
+            ordering = TransitionSet.ORDERING_TOGETHER
+            addTransition(
+                ChangeBounds()
+                    .setDuration(MotionSpec.MEDIUM_MS)
+                    .setInterpolator(MotionSpec.SPRING)
+            )
+            addTransition(
+                Fade()
+                    .setDuration(MotionSpec.FAST_MS)
+                    .setInterpolator(MotionSpec.SPRING)
+            )
+        }
+        TransitionManager.beginDelayedTransition(root, set)
+    }
+
+    /** Minimal reveal nudge: only scrolls when the drawer falls outside the pool. */
+    private fun revealDrawer(drawer: View) {
+        drawer.postDelayed({
+            var parent = drawer.parent
+            while (parent != null && parent !is NestedScrollView) parent = parent.parent
+            val pool = parent as? NestedScrollView ?: return@postDelayed
+            val rect = Rect()
+            rect.set(0, 0, drawer.width, drawer.height)
+            pool.offsetDescendantRectToMyCoords(drawer, rect)
+            val overflow = rect.bottom - (pool.height - pool.paddingBottom)
+            if (overflow > 0) {
+                pool.smoothScrollBy(
+                    0,
+                    overflow + (12 * resources.displayMetrics.density).roundToInt()
+                )
+            }
+        }, MotionSpec.duration(MotionSpec.MEDIUM_MS) + 40L)
+    }
+
+    /** Alpha dip on the row's value pill so a label-tap reset reads as confirmation. */
+    private fun flashRowPill(slider: Slider) {
+        val card = slider.parent as? ViewGroup ?: return
+        val header = card.getChildAt(0) as? ViewGroup ?: return
+        for (i in 0 until header.childCount) {
+            val child = header.getChildAt(i)
+            if (child is EditText) {
+                MotionSpec.flashPill(child)
+                return
+            }
+        }
     }
 
     /**
@@ -1216,6 +1495,15 @@ class MainActivity : AppCompatActivity() {
             ToneParam.SHADOWS -> binding.sliderShadows.value = 0f
             ToneParam.WARMTH -> binding.sliderWarmth.value = 0f
         }
+        val pill = when (param) {
+            ToneParam.EXPOSURE -> binding.tvExposureValue
+            ToneParam.BRIGHTNESS -> binding.tvBrightnessValue
+            ToneParam.CONTRAST -> binding.tvContrastValue
+            ToneParam.HIGHLIGHTS -> binding.tvHighlightsValue
+            ToneParam.SHADOWS -> binding.tvShadowsValue
+            ToneParam.WARMTH -> binding.tvWarmthValue
+        }
+        MotionSpec.flashPill(pill)
     }
 
     /** Shared tap-label reset: same CLOCK_TICK feedback as the tone rows; the
@@ -1226,15 +1514,18 @@ class MainActivity : AppCompatActivity() {
     ) {
         binding.root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         slider.value = neutral
+        flashRowPill(slider)
     }
 
     private fun selectEditorTab(tab: Int) {
         if (tab == editorTab) return
         editorTab = tab
         binding.root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        binding.toneTabGroup.visibility = if (tab == 0) View.VISIBLE else View.GONE
-        binding.filmTabGroup.visibility = if (tab == 1) View.VISIBLE else View.GONE
-        binding.opticsTabGroup.visibility = if (tab == 2) View.VISIBLE else View.GONE
+        val groups = listOf(binding.toneTabGroup, binding.filmTabGroup, binding.opticsTabGroup)
+        MotionSpec.swapPanels(
+            groups.firstOrNull { it !== groups[tab] && it.visibility == View.VISIBLE },
+            groups[tab]
+        )
         val activeBg = R.drawable.bg_pill_active
         val idleBg = R.drawable.bg_pill_translucent
         val amber = ContextCompat.getColor(this, R.color.phos_accent_amber)
@@ -1257,10 +1548,14 @@ class MainActivity : AppCompatActivity() {
      */
     private fun selectFilmSubTab(sub: Int) {
         filmSubTab = sub
-        binding.subCubeGroup.visibility = if (sub == 0) View.VISIBLE else View.GONE
-        binding.subCurveGroup.visibility = if ( sub == 1) View.VISIBLE else View.GONE
-        binding.subColorGroup.visibility = if (sub == 2) View.VISIBLE else View.GONE
-        binding.subHslGroup.visibility = if (sub == 3) View.VISIBLE else View.GONE
+        val subGroups = listOf(
+            binding.subCubeGroup, binding.subCurveGroup,
+            binding.subColorGroup, binding.subHslGroup
+        )
+        MotionSpec.swapPanels(
+            subGroups.firstOrNull { it !== subGroups[sub] && it.visibility == View.VISIBLE },
+            subGroups[sub]
+        )
 
         val activeBg = R.drawable.bg_pill_active
         val idleBg = 0
@@ -1336,6 +1631,21 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnResetCurve.setOnClickListener { resetCurveChannel() }
+
+        // RESET COLOR: returns the whole COLOR sub-tab group to its neutral
+        // XML defaults through the same slider-funnel as RESET CUBE.
+        binding.btnResetColor.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            binding.sliderVibrance.value = 0f
+            binding.sliderSaturation.value = 100f
+            binding.sliderClarity.value = 0f
+            binding.sliderDehaze.value = 0f
+            binding.sliderSplitShadowHue.value = 30f
+            binding.sliderSplitShadowSat.value = 0f
+            binding.sliderSplitHighlightHue.value = 210f
+            binding.sliderSplitHighlightSat.value = 0f
+            binding.sliderSplitBalance.value = 0f
+        }
 
         // ---- HSL band chips ----
         buildHslChips()
@@ -1781,8 +2091,9 @@ class MainActivity : AppCompatActivity() {
             binding.cameraControlsGroup.animate().cancel()
             binding.cameraControlsGroup.animate()
                 .alpha(0f)
-                .translationY(20f * d)
-                .setDuration(150L)
+                .translationY(18f * d)
+                .setInterpolator(MotionSpec.SPRING)
+                .setDuration(MotionSpec.duration(MotionSpec.SLOW_MS / 2))
                 .withEndAction {
                     binding.cameraControlsGroup.visibility = View.GONE
                     binding.cameraControlsGroup.alpha = 1f
@@ -1791,13 +2102,13 @@ class MainActivity : AppCompatActivity() {
                 .start()
             binding.editorSheet.animate().cancel()
             binding.editorSheet.alpha = 0f
-            binding.editorSheet.translationY = 28f * d
+            binding.editorSheet.translationY = 18f * d
             binding.editorSheet.visibility = View.VISIBLE
             binding.editorSheet.animate()
                 .alpha(1f)
                 .translationY(0f)
-                .setInterpolator(DecelerateInterpolator(1.6f))
-                .setDuration(240L)
+                .setInterpolator(MotionSpec.SPRING)
+                .setDuration(MotionSpec.duration(MotionSpec.SLOW_MS))
                 .start()
             // Editor mode: unlock carousel swiping, float the chevrons/dots/badge
             // over the preview, and slide the lens pills away (dots own that spot).
@@ -1808,11 +2119,12 @@ class MainActivity : AppCompatActivity() {
             binding.pagerDotsPill.visibility = View.VISIBLE
             // Split wipe: fresh editor sessions always start with it off.
             setSplitCompare(false)
-            binding.btnToggleSplit.visibility = View.VISIBLE
+            binding.topEndOverlay.visibility = View.VISIBLE
             binding.lensSwitcherContainer.animate().cancel()
             binding.lensSwitcherContainer.animate()
                 .alpha(0f)
-                .setDuration(140L)
+                .setInterpolator(MotionSpec.SPRING)
+                .setDuration(MotionSpec.duration(MotionSpec.FAST_MS))
                 .withEndAction { binding.lensSwitcherContainer.visibility = View.GONE }
                 .start()
             updateCarouselChrome(binding.previewPager.currentItem)
@@ -1824,28 +2136,30 @@ class MainActivity : AppCompatActivity() {
             binding.editorSheet.animate().cancel()
             binding.editorSheet.animate()
                 .alpha(0f)
-                .translationY(28f * d)
-                .setDuration(150L)
+                .translationY(18f * d)
+                .setInterpolator(MotionSpec.SPRING)
+                .setDuration(MotionSpec.duration(MotionSpec.SLOW_MS / 2))
                 .withEndAction {
                     binding.editorSheet.visibility = View.GONE
                     binding.editorSheet.alpha = 1f
                     binding.editorSheet.translationY = 0f
                 }
                 .start()
+            collapseParamDrawer()
             binding.cameraControlsGroup.animate().cancel()
             binding.cameraControlsGroup.alpha = 0f
-            binding.cameraControlsGroup.translationY = -20f * d
+            binding.cameraControlsGroup.translationY = -18f * d
             binding.cameraControlsGroup.visibility = View.VISIBLE
             binding.cameraControlsGroup.animate()
                 .alpha(1f)
                 .translationY(0f)
-                .setInterpolator(DecelerateInterpolator(1.6f))
-                .setDuration(240L)
+                .setInterpolator(MotionSpec.SPRING)
+                .setDuration(MotionSpec.duration(MotionSpec.SLOW_MS))
                 .start()
             // Camera mode: lock the carousel back on LIVE and clear all chrome so
             // shooting stays completely uncluttered.
             setSplitCompare(false)
-            binding.btnToggleSplit.visibility = View.GONE
+            binding.topEndOverlay.visibility = View.GONE
             binding.previewPager.setUserInputEnabled(false)
             if (binding.previewPager.currentItem != 0) {
                 binding.previewPager.setCurrentItem(0, false)
@@ -2321,6 +2635,7 @@ class MainActivity : AppCompatActivity() {
                     openSelectedCameraIfReady()
                 }
             }
+            MotionSpec.attachPressScale(pill)
             binding.lensSwitcherContainer.addView(pill)
         }
     }

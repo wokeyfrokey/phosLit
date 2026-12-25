@@ -12,7 +12,7 @@ internal fun Float.nanOr(neutral: Float): Float = if (isNaN()) neutral else this
 
 /**
  * Non-destructive "look" parameters applied live in the GLES composite shader
- * BEFORE the 3D LUT (Lightroom-style Basic panel feeding a creative profile).
+ * BEFORE the 3D LUT (a classic Basic-panel stage feeding a creative profile).
  * These never touch the RAW sensor data in the .dng; they are serialized into
  * the JSON sidecar so every capture keeps its exact recipe.
  *
@@ -41,7 +41,7 @@ internal fun Float.nanOr(neutral: Float): Float = if (isNaN()) neutral else this
  *  blackFloor        0..1    (print black-point toe lift only below ~0.30 luma;
  *                             matte/photobook blacks WITHOUT greying mid-darks)
  *
- * Lightroom-style grading suite (LUT-tab sub-segments, all neutral = untouched):
+ * Full grading suite (LUT-tab sub-segments, all neutral = untouched):
  *  whites/blacks     -1..+1  (upper/lower masked gain, beyond Highlights/Shadows)
  *  tint              -1..+1  (green <-> magenta WB axis, complements warmth)
  *  vibrance          -1..+1  (skin-safe saturation lift on low-chroma pixels)

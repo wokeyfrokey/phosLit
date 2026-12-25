@@ -194,7 +194,7 @@ class FilmPipelineAuditTest {
         )
     }
 
-    // ---- Lightroom-style grading suite audits --------------------------------
+    // ---- Full grading suite audits -------------------------------------------
 
     @Test
     fun gradingDefaultsStayExactPassthrough() {

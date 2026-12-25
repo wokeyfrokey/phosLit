@@ -49,7 +49,7 @@ class PresetArchiveTest {
         name = "Matinee 35",
         iconKey = "prism",
         accentHex = "#30D158",
-        lutFileName = "kodak2383.cube",
+        lutFileName = "sunset2383.cube",
         intensity = 0.73f,
         grain = 0.31f,
         halation = 0.22f,
@@ -188,7 +188,7 @@ class PresetArchiveTest {
             imported.lutFileName != null && imported.lutFileName.startsWith("imported_") &&
                 imported.lutFileName.endsWith(".cube")
         )
-        assertNotEquals("kodak2383.cube", imported.lutFileName)
+        assertNotEquals("sunset2383.cube", imported.lutFileName)
         assertEquals(lut.toList(), store.savedLutBytes?.toList())
         assertNotEquals("imported id must be a fresh UUID", "local-id-123", imported.id)
 
@@ -225,7 +225,7 @@ class PresetArchiveTest {
         val imported = PresetArchive.importFromStream(
             ByteArrayInputStream(out.toByteArray()), store
         )
-        assertEquals("kodak2383.cube", imported.lutFileName)
+        assertEquals("sunset2383.cube", imported.lutFileName)
     }
 
     @Test

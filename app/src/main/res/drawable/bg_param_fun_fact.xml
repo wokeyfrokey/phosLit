@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?><!--
+  Inset pill behind the fun-fact line inside the parameter info drawer.
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#1A2C2C2E" />
+    <corners android:radius="8dp" />
+</shape>

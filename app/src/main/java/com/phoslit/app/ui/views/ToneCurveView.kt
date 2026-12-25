@@ -19,7 +19,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Lightroom-style interactive tone curve card: monotone cubic through draggable
+ * Editor-style interactive tone curve card: monotone cubic through draggable
  * control points. Tap empty plot to add a point, drag points, double-tap a point
  * to remove it (endpoints stay). The rendered spline is the exact same
  * [ToneCurveMath] evaluation the GPU ramp bake uses — what you draw is what ships.

@@ -38,7 +38,7 @@ android {
         minSdk = 31
         targetSdk = 35
         versionCode = ciVersionCode
-        versionName = "1.0-$gitSha"
+        versionName = "2.0-$gitSha"
 
         buildConfigField("String", "GIT_SHA", "\"${escapeBuildConfigString(gitSha)}\"")
         buildConfigField("String", "GITHUB_OWNER", "\"${escapeBuildConfigString(githubOwner)}\"")

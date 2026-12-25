@@ -744,7 +744,7 @@ class OffscreenFilmBaker {
                 GLES30.glUniform1f(compositeLightLeakLoc, look.lightLeak.coerceIn(0f, 1f))
                 GLES30.glUniform1f(compositeBlackFloorLoc, look.blackFloor.coerceIn(0f, 1f))
 
-                // Lightroom-style grading suite — same clamps as LutRenderer for parity.
+                // Full grading suite — same clamps as LutRenderer for parity.
                 // The baker NEVER bypasses: the print is always the graded result.
                 GLES30.glUniform1f(compositeWhitesLoc, look.whites.coerceIn(-1f, 1f))
                 GLES30.glUniform1f(compositeBlacksLoc, look.blacks.coerceIn(-1f, 1f))

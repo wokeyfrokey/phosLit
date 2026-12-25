@@ -25,7 +25,9 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:minHeight="44dp"
+            android:ellipsize="end"
             android:gravity="center"
+            android:maxLines="1"
             android:background="@drawable/bg_pill_translucent"
             android:fontFamily="monospace"
             android:fontFeatureSettings="tnum"
@@ -173,16 +175,77 @@
         app:layout_constraintEnd_toEndOf="@id/previewContainer"
         app:layout_constraintTop_toTopOf="@id/previewContainer" />
 
-    <!-- Scene badge: LIVE / SCENE 1..3 so shooting mode never confuses sources. -->
+    <!-- ===== Top-RIGHT overlay zone: split wipe toggle + before/after hold =====
+         One horizontal capsule row, edge-pinned, fixed 8dp internal gap. Nothing
+         else may occupy the top-end corner, so these pills can never collide with
+         each other, the scene badge, or the divider micro-labels. -->
+    <LinearLayout
+        android:id="@+id/topEndOverlay"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:layout_marginEnd="10dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone"
+        app:layout_constraintEnd_toEndOf="@id/previewContainer"
+        app:layout_constraintTop_toTopOf="@id/previewContainer">
+
+        <TextView
+            android:id="@+id/btnToggleSplit"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_pager_dots_pill"
+            android:clickable="true"
+            android:contentDescription="Toggle split-screen before/after wipe"
+            android:focusable="true"
+            android:fontFamily="monospace"
+            android:letterSpacing="0.12"
+            android:maxLines="1"
+            android:minHeight="28dp"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="5dp"
+            android:text="WIPE"
+            android:textColor="@color/phos_text_secondary"
+            android:textSize="9sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnHoldOriginal"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_pager_dots_pill"
+            android:clickable="true"
+            android:contentDescription="Press and hold to view the untouched original"
+            android:focusable="true"
+            android:fontFamily="monospace"
+            android:letterSpacing="0.12"
+            android:maxLines="1"
+            android:minHeight="28dp"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="5dp"
+            android:text="HOLD"
+            android:textColor="@color/phos_text_secondary"
+            android:textSize="9sp"
+            android:textStyle="bold" />
+
+    </LinearLayout>
+
+    <!-- Scene badge: LIVE / SCENE 1..3 so shooting mode never confuses sources.
+         Chain-constrained against topEndOverlay (never overlaps the action row). -->
     <TextView
         android:id="@+id/tvSceneBadge"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginStart="10dp"
         android:layout_marginTop="10dp"
+        android:layout_marginEnd="10dp"
         android:background="@drawable/bg_pager_dots_pill"
+        android:ellipsize="end"
         android:fontFamily="monospace"
         android:letterSpacing="0.12"
+        android:maxLines="1"
         android:paddingHorizontal="9dp"
         android:paddingVertical="4dp"
         android:text="LIVE"
@@ -190,49 +253,10 @@
         android:textSize="9sp"
         android:textStyle="bold"
         android:visibility="gone"
+        app:layout_constrainedWidth="true"
+        app:layout_constraintEnd_toStartOf="@id/topEndOverlay"
+        app:layout_constraintHorizontal_bias="0"
         app:layout_constraintStart_toStartOf="@id/previewContainer"
-        app:layout_constraintTop_toTopOf="@id/previewContainer" />
-
-    <!-- 4-dot pagination pill (dots are added in code). -->
-    <LinearLayout
-        android:id="@+id/pagerDotsPill"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="10dp"
-        android:background="@drawable/bg_pager_dots_pill"
-        android:gravity="center"
-        android:orientation="horizontal"
-        android:paddingHorizontal="10dp"
-        android:paddingVertical="7dp"
-        android:visibility="gone"
-        app:layout_constraintBottom_toBottomOf="@id/previewContainer"
-        app:layout_constraintEnd_toEndOf="@id/previewContainer"
-        app:layout_constraintStart_toStartOf="@id/previewContainer"
-        app:layout_constraintTop_toTopOf="@id/previewContainer"
-        app:layout_constraintVertical_bias="1.0" />
-
-    <!-- DaVinci-style split-compare toggle (top-right of the preview frame). -->
-    <TextView
-        android:id="@+id/btnToggleSplit"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:layout_marginEnd="10dp"
-        android:background="@drawable/bg_pager_dots_pill"
-        android:clickable="true"
-        android:contentDescription="Toggle split-screen before/after wipe"
-        android:focusable="true"
-        android:fontFamily="monospace"
-        android:letterSpacing="0.12"
-        android:minHeight="28dp"
-        android:paddingHorizontal="10dp"
-        android:paddingVertical="5dp"
-        android:text="WIPE"
-        android:textColor="@color/phos_text_secondary"
-        android:textSize="9sp"
-        android:textStyle="bold"
-        android:visibility="gone"
-        app:layout_constraintEnd_toEndOf="@id/previewContainer"
         app:layout_constraintTop_toTopOf="@id/previewContainer" />
 
     <!-- Draggable split divider (shown only while split-compare is on). The whole
@@ -262,49 +286,61 @@
             android:layout_gravity="center_vertical"
             android:background="#CCFFFFFF" />
 
-        <TextView
-            android:id="@+id/splitDragHandle"
-            android:layout_width="30dp"
-            android:layout_height="30dp"
-            android:layout_gravity="center_vertical"
-            android:background="@drawable/bg_pager_chevron"
-            android:gravity="center"
-            android:text="↔"
-            android:textColor="@color/phos_text_primary"
-            android:textSize="13sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/splitLabelOriginal"
+        <!-- Divider riding group: [ORIG] <-> [FILM] micro-labels glued to the
+             handle so they can never drift into the top or bottom pill zones.
+             Positioned by applySplitGeometry() and clamped inside the preview. -->
+        <LinearLayout
+            android:id="@+id/splitDividerGroup"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="top|start"
-            android:layout_margin="8dp"
-            android:background="@drawable/bg_pager_dots_pill"
-            android:fontFamily="monospace"
-            android:letterSpacing="0.12"
-            android:paddingHorizontal="7dp"
-            android:paddingVertical="3dp"
-            android:text="ORIGINAL"
-            android:textColor="#A8FFFFFF"
-            android:textSize="8sp"
-            android:textStyle="bold" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <TextView
-            android:id="@+id/splitLabelGraded"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="top|end"
-            android:layout_margin="8dp"
-            android:background="@drawable/bg_pager_dots_pill"
-            android:fontFamily="monospace"
-            android:letterSpacing="0.12"
-            android:paddingHorizontal="7dp"
-            android:paddingVertical="3dp"
-            android:text="GRADED"
-            android:textColor="#A8FF9F0A"
-            android:textSize="8sp"
-            android:textStyle="bold" />
+            <TextView
+                android:id="@+id/splitLabelOriginal"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_pager_dots_pill"
+                android:fontFamily="monospace"
+                android:letterSpacing="0.12"
+                android:maxLines="1"
+                android:paddingHorizontal="7dp"
+                android:paddingVertical="3dp"
+                android:text="ORIG"
+                android:textColor="#A8FFFFFF"
+                android:textSize="8sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/splitDragHandle"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:background="@drawable/bg_pager_chevron"
+                android:gravity="center"
+                android:text="↔"
+                android:textColor="@color/phos_text_primary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/splitLabelGraded"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_pager_dots_pill"
+                android:fontFamily="monospace"
+                android:letterSpacing="0.12"
+                android:maxLines="1"
+                android:paddingHorizontal="7dp"
+                android:paddingVertical="3dp"
+                android:text="FILM"
+                android:textColor="#A8FF9F0A"
+                android:textSize="8sp"
+                android:textStyle="bold" />
+
+        </LinearLayout>
 
     </FrameLayout>
 
@@ -322,15 +358,18 @@
         app:layout_constraintStart_toStartOf="@id/previewContainer"
         app:layout_constraintTop_toTopOf="@id/previewContainer" />
 
-    <!-- Floating Status Pill at Top of Viewfinder -->
+    <!-- Floating Status Pill: sits one band BELOW the top pill row so the
+         top-left scene badge and top-right action row are never covered. -->
     <TextView
         android:id="@+id/tvCaptureStatus"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
+        android:layout_marginTop="44dp"
         android:background="@drawable/bg_pill_translucent"
+        android:ellipsize="end"
         android:fontFamily="monospace"
         android:fontFeatureSettings="tnum"
+        android:maxLines="1"
         android:paddingHorizontal="12dp"
         android:paddingVertical="5dp"
         android:textColor="@color/phos_text_primary"
@@ -340,20 +379,49 @@
         app:layout_constraintStart_toStartOf="@id/previewContainer"
         app:layout_constraintTop_toTopOf="@id/previewContainer" />
 
-    <!-- Floating Lens Switcher Pills Anchored Bottom-Center of Viewfinder -->
+    <!-- ===== Bottom-CENTER overlay zone =====
+         A single vertical stack so the lens switcher and the pagination pill can
+         never share coordinates: in CAMERA mode only the lens row is visible, in
+         PRESET_EDITOR only the dots (or lens stacked above dots on the LIVE page).
+         8dp internal gap, 10dp off the preview's bottom edge. -->
     <LinearLayout
-        android:id="@+id/lensSwitcherContainer"
+        android:id="@+id/bottomCenterOverlay"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="14dp"
-        android:background="@drawable/bg_pill_translucent"
-        android:gravity="center"
-        android:orientation="horizontal"
-        android:paddingHorizontal="6dp"
-        android:paddingVertical="4dp"
+        android:layout_marginBottom="10dp"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
         app:layout_constraintBottom_toBottomOf="@id/previewContainer"
         app:layout_constraintEnd_toEndOf="@id/previewContainer"
-        app:layout_constraintStart_toStartOf="@id/previewContainer" />
+        app:layout_constraintStart_toStartOf="@id/previewContainer">
+
+        <!-- Floating Lens Switcher Pills (filled in code). -->
+        <LinearLayout
+            android:id="@+id/lensSwitcherContainer"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_pill_translucent"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingHorizontal="6dp"
+            android:paddingVertical="4dp" />
+
+        <!-- 4-dot pagination pill (dots are added in code). -->
+        <LinearLayout
+            android:id="@+id/pagerDotsPill"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:background="@drawable/bg_pager_dots_pill"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="7dp"
+            android:visibility="gone" />
+
+    </LinearLayout>
 
     <!-- Lower-35% One-Handed Thumb Deck (hard-capped so PRESET_EDITOR sliders can
          never expand over the preview carousel, even on very tall screens). -->
@@ -509,13 +577,16 @@
                     android:id="@+id/btnShutter"
                     android:layout_width="74dp"
                     android:layout_height="74dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_marginEnd="8dp"
                     android:background="@drawable/bg_shutter_ring"
                     android:clickable="true"
                     android:contentDescription="Capture RAW DNG"
                     android:focusable="true"
+                    app:layout_constrainedWidth="true"
                     app:layout_constraintBottom_toBottomOf="parent"
-                    app:layout_constraintEnd_toEndOf="parent"
-                    app:layout_constraintStart_toStartOf="parent"
+                    app:layout_constraintEnd_toStartOf="@id/btnQuickImportLut"
+                    app:layout_constraintStart_toEndOf="@id/btnQuickEdit"
                     app:layout_constraintTop_toTopOf="parent" />
 
                 <TextView
@@ -671,6 +742,7 @@
                     android:fontFamily="monospace"
                     android:fontFeatureSettings="tnum"
                     android:gravity="center"
+                    android:maxLines="1"
                     android:text="TONE"
                     android:textColor="@color/phos_accent_amber"
                     android:textSize="11sp"
@@ -688,6 +760,7 @@
                     android:fontFamily="monospace"
                     android:fontFeatureSettings="tnum"
                     android:gravity="center"
+                    android:maxLines="1"
                     android:text="LUT"
                     android:textColor="@color/phos_text_secondary"
                     android:textSize="11sp"
@@ -704,6 +777,7 @@
                     android:fontFamily="monospace"
                     android:fontFeatureSettings="tnum"
                     android:gravity="center"
+                    android:maxLines="1"
                     android:text="OPTICS"
                     android:textColor="@color/phos_text_secondary"
                     android:textSize="11sp"
@@ -930,6 +1004,7 @@
                         android:focusable="true"
                         android:fontFamily="monospace"
                         android:gravity="center"
+                        android:maxLines="1"
                         android:text="CUBE"
                         android:textColor="@color/phos_accent_amber"
                         android:textSize="10sp"
@@ -944,6 +1019,7 @@
                         android:focusable="true"
                         android:fontFamily="monospace"
                         android:gravity="center"
+                        android:maxLines="1"
                         android:text="CURVE"
                         android:textColor="@color/phos_text_secondary"
                         android:textSize="10sp"
@@ -958,6 +1034,7 @@
                         android:focusable="true"
                         android:fontFamily="monospace"
                         android:gravity="center"
+                        android:maxLines="1"
                         android:text="COLOR"
                         android:textColor="@color/phos_text_secondary"
                         android:textSize="10sp"
@@ -972,6 +1049,7 @@
                         android:focusable="true"
                         android:fontFamily="monospace"
                         android:gravity="center"
+                        android:maxLines="1"
                         android:text="HSL"
                         android:textColor="@color/phos_text_secondary"
                         android:textSize="10sp"

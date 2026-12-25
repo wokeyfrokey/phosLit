@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Hairline concentric ring, Apple-camera feel: thin outer stroke, quiet gap,
+    <!-- Hairline concentric ring, system-camera feel: thin outer stroke, quiet gap,
          solid inner disc with a barely-there inner hairline. -->
     <item>
         <shape android:shape="oval">

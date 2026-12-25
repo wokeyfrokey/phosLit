@@ -426,7 +426,7 @@ class LutRenderer(
         GLES30.glUniform1f(compositeColorGrainLoc, look.colorGrain.coerceIn(0f, 1f))
         GLES30.glUniform1f(compositeLightLeakLoc, look.lightLeak.coerceIn(0f, 1f))
         GLES30.glUniform1f(compositeBlackFloorLoc, look.blackFloor.coerceIn(0f, 1f))
-        // Lightroom-style grading suite.
+        // Full grading suite.
         GLES30.glUniform1f(compositeWhitesLoc, look.whites.coerceIn(-1f, 1f))
         GLES30.glUniform1f(compositeBlacksLoc, look.blacks.coerceIn(-1f, 1f))
         GLES30.glUniform1f(compositeTintLoc, look.tint.coerceIn(-1f, 1f))
@@ -1044,7 +1044,7 @@ uniform float uHalation;
 uniform float uVignette;
 uniform highp float uTime;
 
-// RAW tone controls (Lightroom-style Basic panel) applied BEFORE halation + LUT,
+// RAW tone controls (a classic Basic-panel stage) applied BEFORE halation + LUT,
 // so they never fight the LUT's baked contrast curve.
 uniform float uExposureEv;
 uniform float uBrightness;
@@ -1069,7 +1069,7 @@ uniform float uColorGrain;
 uniform float uLightLeak;
 uniform float uBlackFloor;
 
-// Lightroom-style grading suite (LUT tab: Cube / Curve / Color / HSL). Every stage
+// Full grading suite (LUT tab: Cube / Curve / Color / HSL). Every stage
 // is guarded by a neutral check, so untouched presets cost zero shader work.
 uniform float uWhites;
 uniform float uBlacks;
@@ -1361,7 +1361,7 @@ void main() {
     vec3 graded = texture(uLutTex, lutCoord).rgb;
     vec3 color = mix(baseColor, graded, uIntensity);
 
-    // --- 4b) Color suite AFTER the LUT (Lightroom Presence + Color + Split Toning):
+    // --- 4b) Color suite AFTER the LUT (presence, color and split-toning):
     //         skin-safe vibrance -> global saturation -> smooth-windowed 8-band HSL ->
     //         split toning as luma-neutral additive casts.
     if (abs(uVibrance) > 0.001) {

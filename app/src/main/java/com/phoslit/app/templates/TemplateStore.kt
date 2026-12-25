@@ -48,7 +48,7 @@ data class FilmTemplate(
     val colorGrain: Float = 0.0f,
     val lightLeak: Float = 0.0f,
     val blackFloor: Float = 0.0f,
-    // Lightroom-style grading suite (LUT-tab sub-segments). Defaults are neutral.
+    // Full grading suite (LUT-tab sub-segments). Defaults are neutral.
     val whites: Float = 0.0f,
     val blacks: Float = 0.0f,
     val tint: Float = 0.0f,

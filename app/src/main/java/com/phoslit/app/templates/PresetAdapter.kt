@@ -8,6 +8,7 @@ import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.phoslit.app.R
 import com.phoslit.app.databinding.ItemPresetBinding
+import com.phoslit.app.ui.MotionSpec
 
 class PresetAdapter(
     private val onPresetClick: (template: FilmTemplate, isAlreadyActive: Boolean) -> Unit,
@@ -41,6 +42,7 @@ class PresetAdapter(
             parent,
             false
         )
+        MotionSpec.attachPressScale(binding.root)
         return if (viewType == VIEW_TYPE_PRESET) {
             PresetViewHolder(binding)
         } else {
@@ -49,6 +51,9 @@ class PresetAdapter(
     }
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+        // Recycling can strand a mid-release scale animation; rest at rest-state.
+        holder.itemView.scaleX = 1f
+        holder.itemView.scaleY = 1f
         when (holder) {
             is PresetViewHolder -> {
                 val template = items[position]
