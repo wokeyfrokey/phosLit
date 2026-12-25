@@ -649,6 +649,74 @@ class TemplateStore(context: Context) : PresetArchive.PresetLutStorage {
             highlightRolloff = 0.60f,
             colorGrain = 0.66f,
             lightLeak = 0.30f
+        ),
+
+        // ---- Storybook Pastel Cinema pack (3 procedural 33^3 builtin: LUTs) ----
+        FilmTemplate(
+            id = "preset_lobby_pastel",
+            name = "Lobby Pastel",
+            iconKey = PresetIcon.PRISM.key,
+            accentHex = "#F4A6B8",
+            lutFileName = "builtin:lobby_pastel",
+            intensity = 1.0f,
+            exposureEv = 0.08f,
+            contrast = 0.98f,
+            highlights = -0.18f,
+            shadows = 0.10f,
+            warmth = 0.06f,
+            bloom = 0.14f,
+            halation = 0.10f,
+            highlightRolloff = 0.50f,
+            lensSoftness = 0.18f,
+            grain = 0.08f,
+            grainSize = 0.95f,
+            colorGrain = 0.25f,
+            fade = 0.04f,
+            vignette = 0.12f
+        ),
+        FilmTemplate(
+            id = "preset_yellow_train",
+            name = "Yellow Train",
+            iconKey = PresetIcon.SUN.key,
+            accentHex = "#EAB308",
+            lutFileName = "builtin:yellow_train",
+            intensity = 1.0f,
+            exposureEv = 0.04f,
+            contrast = 1.05f,
+            highlights = -0.16f,
+            shadows = 0.04f,
+            warmth = 0.14f,
+            bloom = 0.16f,
+            halation = 0.14f,
+            highlightRolloff = 0.45f,
+            lensSoftness = 0.15f,
+            grain = 0.10f,
+            grainSize = 1.05f,
+            colorGrain = 0.30f,
+            fade = 0.03f,
+            vignette = 0.16f
+        ),
+        FilmTemplate(
+            id = "preset_velvet_parlor",
+            name = "Velvet Parlor",
+            iconKey = PresetIcon.FLAME.key,
+            accentHex = "#B91C1C",
+            lutFileName = "builtin:velvet_parlor",
+            intensity = 1.0f,
+            exposureEv = 0.0f,
+            contrast = 1.06f,
+            highlights = -0.20f,
+            shadows = -0.04f,
+            warmth = 0.12f,
+            bloom = 0.22f,
+            halation = 0.24f,
+            highlightRolloff = 0.55f,
+            lensSoftness = 0.22f,
+            grain = 0.12f,
+            grainSize = 1.15f,
+            colorGrain = 0.35f,
+            fade = 0.05f,
+            vignette = 0.22f
         )
     )
     }
@@ -658,9 +726,9 @@ class TemplateStore(context: Context) : PresetArchive.PresetLutStorage {
     companion object {
         private const val PREFS_NAME = "phoslit_templates"
         private const val KEY_TEMPLATES_JSON = "templates_json"
-        // v3: re-runs the one-time append so migrated installs receive Shoebox 94
-        // (still only appends missing default ids; user presets are never touched).
-        private const val KEY_BUILTIN_PACK_MIGRATED = "builtin_pack_migrated_v3"
+        // v4: re-runs the one-time append so migrated installs receive the
+        // Storybook Pastel Cinema pack (user presets are never touched).
+        private const val KEY_BUILTIN_PACK_MIGRATED = "builtin_pack_migrated_v4"
         // v5: rewrites curated presets with the print black-floor split and the
         // distinctness retune (user-created preset ids are still never touched).
         private const val KEY_BUILTIN_RECIPES_REFRESHED = "builtin_recipes_refresh_v5"

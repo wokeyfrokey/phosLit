@@ -279,8 +279,105 @@ object BuiltInFilmLuts {
             g = 0.032f + g * 0.968f
             b = 0.032f + b * 0.968f
             c[0] = r; c[1] = g; c[2] = b
+        },
+
+        // Bright mid-century storybook exterior: pastel robin's-egg skies,
+        // clean soft pinks/reds, muted mint-sage greens, and butter-cream highs.
+        "lobby_pastel" to Recipe("Lobby Pastel") { c ->
+            var r = c[0]; var g = c[1]; var b = c[2]
+            val l = luma(r, g, b)
+            val shW = (1f - l) * (1f - l)
+            val hiW = smooth(0.55f, 0.95f, l)
+            // Sky blues smoothly toward pastel robin's-egg / cyan.
+            val blueDom = smooth(0.02f, 0.18f, b - maxOf(r, g * 0.92f))
+            g += 0.035f * blueDom; b += 0.030f * blueDom
+            // Soft pinks/reds warmed and cleaned without clipping.
+            val redDom = smooth(0.02f, 0.18f, r - maxOf(g, b * 0.92f))
+            r += 0.030f * redDom; g += 0.008f * redDom; b += 0.012f * redDom
+            // Harsh digital greens softened toward muted mint-sage.
+            val greenDom = smooth(0.02f, 0.16f, g - maxOf(r, b))
+            r += 0.015f * greenDom; g += 0.010f * greenDom; b += 0.018f * greenDom
+            // Butter-yellow / warm ivory highlight roll-off.
+            r += 0.030f * hiW; g += 0.024f * hiW; b -= 0.028f * hiW
+            // Subtle teal-blue shadow bias over a warm-slate 0.028 floor.
+            r -= 0.010f * shW; g += 0.015f * shW; b += 0.022f * shW
+            r = 0.028f + r * 0.972f
+            g = 0.028f + g * 0.972f
+            b = 0.028f + b * 0.972f
+            // Gentle, airy S-curve keeping pastels bright and open.
+            c[0] = sCurve(r, 0.05f); c[1] = sCurve(g, 0.05f); c[2] = sCurve(b, 0.05f)
+        },
+
+        // Sun-baked ochre, vintage terracotta, and crisp turquoise daylight look.
+        "yellow_train" to Recipe("Yellow Train") { c ->
+            var r = c[0]; var g = c[1]; var b = c[2]
+            val l = luma(r, g, b)
+            val shW = (1f - l) * (1f - l)
+            val midW = 4f * l * (1f - l)
+            val hiW = smooth(0.58f, 0.96f, l)
+            // Mustard-ochre / goldenrod warmth across yellows and bright neutrals.
+            val yellowW = smooth(0.02f, 0.18f, minOf(r, g) - b) + 0.35f * midW
+            r += 0.045f * yellowW.coerceAtMost(1f)
+            g += 0.032f * yellowW.coerceAtMost(1f)
+            b -= 0.048f * yellowW.coerceAtMost(1f)
+            // Blues smoothly pushed toward rich vintage turquoise.
+            val blueDom = smooth(0.02f, 0.18f, b - maxOf(r, g * 0.90f))
+            g += 0.040f * blueDom; b += 0.025f * blueDom
+            // Punchy, coral-warm vermilion / crimson accents.
+            val redDom = smooth(0.02f, 0.18f, r - maxOf(g, b))
+            r += 0.040f * redDom; b -= 0.018f * redDom
+            // Sunlit cream highlight roll-off with smooth compression.
+            r += 0.024f * hiW; g += 0.018f * hiW; b -= 0.022f * hiW
+            // Clean, slightly warm olive-teal toe (0.020 floor).
+            r += 0.004f * shW; g += 0.010f * shW; b += 0.008f * shW
+            r = 0.020f + r * 0.980f
+            g = 0.020f + g * 0.980f
+            b = 0.020f + b * 0.980f
+            // Slightly punchier midtone contrast for crisp sunlit exteriors.
+            r = sCurve(r, 0.10f); g = sCurve(g, 0.10f); b = sCurve(b, 0.10f)
+            c[0] = softShoulder(r, 0.78f, 0.30f)
+            c[1] = softShoulder(g, 0.78f, 0.30f)
+            c[2] = softShoulder(b, 0.78f, 0.30f)
+        },
+
+        // Warm mahogany, dusty rose, mustard lamp, and deep bottle-green interior.
+        "velvet_parlor" to Recipe("Velvet Parlor") { c ->
+            var r = c[0]; var g = c[1]; var b = c[2]
+            val l = luma(r, g, b)
+            val shW = (1f - l) * (1f - l)
+            val midW = 4f * l * (1f - l)
+            val hiW = smooth(0.56f, 0.95f, l)
+            // Amber-mahogany warmth across midtones and skin.
+            r += 0.042f * midW; g += 0.014f * midW; b -= 0.035f * midW
+            // Lift dusty rose / burgundy tones cleanly.
+            val roseDom = smooth(0.02f, 0.20f, r - g)
+            r += 0.028f * roseDom; b += 0.012f * roseDom
+            // Mute harsh electric blues softly toward neutral slate.
+            val blueDom = smooth(0.03f, 0.20f, b - maxOf(r, g))
+            r = lerp(r, l, 0.28f * blueDom)
+            g = lerp(g, l, 0.20f * blueDom)
+            b = lerp(b, l, 0.30f * blueDom)
+            // Soft tungsten champagne-gold highlight shoulder.
+            r += 0.035f * hiW; g += 0.020f * hiW; b -= 0.032f * hiW
+            // Velvety deep bottle-green / espresso toe (0.025 floor).
+            r += 0.010f * shW; g += 0.016f * shW; b -= 0.015f * shW
+            r = 0.025f + r * 0.975f
+            g = 0.025f + g * 0.975f
+            b = 0.025f + b * 0.975f
+            // Smooth theatrical S-curve preserving shadow richness.
+            r = sCurve(r, 0.11f); g = sCurve(g, 0.11f); b = sCurve(b, 0.11f)
+            c[0] = softShoulder(r, 0.76f, 0.32f)
+            c[1] = softShoulder(g, 0.76f, 0.32f)
+            c[2] = softShoulder(b, 0.76f, 0.32f)
         }
     )
+
+    /** Smooth C1 highlight shoulder using smoothstep weight (zero hard branches). */
+    private fun softShoulder(x: Float, knee: Float, strength: Float): Float {
+        val w = smooth(knee, 1.0f, x)
+        val compressed = knee + (x - knee) * (1f - strength)
+        return lerp(x, compressed, w)
+    }
 
     /** Creamy shoulder roll-off above 0.78 for negative-like highlight compression. */
     private fun shoulder(x: Float): Float =
